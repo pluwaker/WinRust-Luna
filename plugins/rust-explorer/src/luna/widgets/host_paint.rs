@@ -13,6 +13,7 @@ use windows_sys::Win32::{
 use super::{
     super::data::{calendar, media, sysmon, weather},
     host::{HOST, set_active_page, sync},
+    host_anim,
     host_counters,
     host_input,
     host_notes::{self, NoteEditTarget},
@@ -79,25 +80,35 @@ pub(super) unsafe fn paint_widget(id: &str) {
             let hov = host_input::is_card_hovered(id);
             hits = STATE.with_borrow_mut(|s| {
                 let t = s.timer_mut(&inst.content_id).clone();
-                render_a::render_timer(&c, &pal, &inst, &t, hov, vis)
+                let rem = t.effective_remaining_ms(weather::now_utc_ms());
+                let frac = (rem as f32 / (t.duration_secs as u64 * 1000).max(1) as f32).clamp(0.0, 1.0);
+                host_anim::on_timer_target(hwnd, id, frac);
+                let anim = host_anim::snapshot(id);
+                render_a::render_timer_with_frac(&c, &pal, &inst, &t, anim.timer_frac, hov, vis)
             });
         }
         WidgetKind::Month => {
             let hov = host_input::is_card_hovered(id);
             hits = STATE.with_borrow(|s| render_b::render_month(&c, &pal, &inst, &s.calendar, hov, vis));
         }
-        WidgetKind::Forecast => hits = render_weather::render_forecast(&c, &pal, &inst, vis),
+        WidgetKind::Forecast => {
+            let tab = STATE.with_borrow(|s| s.weather_tabs.get(id).copied().unwrap_or(0));
+            hits = render_weather::render_forecast(&c, &pal, &inst, tab, vis);
+        }
         WidgetKind::Clock => render_b::render_clock(&c, &pal),
         WidgetKind::AnalogClock => render_b::render_analog_clock(&c, &pal),
         WidgetKind::NowPlaying | WidgetKind::RecordPlayer => {
             media::ensure_loaded();
             let snap = media::snapshot();
             let pos = media::current_pos_ms();
-            let art_px = if inst.kind == WidgetKind::NowPlaying { c.px(56).max(32) } else { c.px(84).max(40) } as u32;
+            let art_px = if inst.kind == WidgetKind::NowPlaying { c.px(124).max(48) } else { c.px(84).max(40) } as u32;
             let cover = media::current_cover(art_px, art_px);
+            let tkey = snap.as_ref().map(|m| m.track_key.as_str()).unwrap_or("");
+            host_anim::on_cover(hwnd, id, tkey, cover.as_ref());
+            let anim = host_anim::snapshot(id);
             let seek = host_input::seek_override(id);
             hits = if inst.kind == WidgetKind::NowPlaying {
-                render_media::render_now_playing(&c, &pal, &inst, snap.as_ref(), pos, cover.as_ref(), seek, vis)
+                render_media::render_now_playing_anim(&c, &pal, &inst, snap.as_ref(), pos, cover.as_ref(), anim.prev_cover.as_ref(), anim.cover_alpha, seek, anim.hover_t, vis)
             } else {
                 render_media::render_record_player(&c, &pal, &inst, snap.as_ref(), pos, cover.as_ref(), seek, vis)
             };
@@ -110,8 +121,23 @@ pub(super) unsafe fn paint_widget(id: &str) {
             let cov_px = c.px(36).max(24) as u32;
             let cover = media::current_cover(cov_px, cov_px);
             let hov = host_input::is_card_hovered(id);
+            let pos_ms = media::current_pos_ms();
+            let len_ms = snap.as_ref().map_or(0, |s| s.len_ms);
+            let playing = snap.as_ref().is_some_and(|s| s.playing) && matches!(status, media::LyricsStatus::Found { data: LyricsData::Synced(_), .. });
+            host_anim::set_karaoke_playing(hwnd, id, playing);
+            if let media::LyricsStatus::Found { data: LyricsData::Synced(lines), .. } = &status {
+                let cur = lyrics::active_line_index(lines, pos_ms);
+                let prev = STATE.with_borrow_mut(|s| s.last_lyric_line.insert(id.to_string(), cur).flatten());
+                if let (Some(p), Some(n)) = (prev, cur) {
+                    if p != n {
+                        let delta_dip = (n as i32 - p as i32).clamp(-3, 3) as f32 * render_lyrics::LINE_H_SYNCED as f32;
+                        host_anim::on_lyrics_line_jump(hwnd, id, delta_dip);
+                    }
+                }
+            }
+            let anim = host_anim::snapshot(id);
             let scroll = STATE.with_borrow(|s| s.lyrics_offset(id, std::time::Instant::now()));
-            hits = render_lyrics::render_lyrics(&c, &pal, &inst, snap.as_ref(), media::current_pos_ms(), &status, source, scroll, cover.as_ref(), hov, vis);
+            hits = render_lyrics::render_lyrics_karaoke(&c, &pal, &inst, snap.as_ref(), pos_ms, len_ms, &status, source, scroll, anim.lyrics_scroll_dip, cover.as_ref(), hov, vis);
         }
         WidgetKind::Cover => {
             media::ensure_loaded();
@@ -187,6 +213,7 @@ pub(super) unsafe fn handle_hit(hwnd: HWND, id: &str, action: HitAction) {
         HitAction::CalHome => { STATE.with_borrow_mut(|s| { let t = s.calendar.last_today; s.calendar.viewed = (t.0, t.1); }); paint_widget(id); }
         HitAction::WeatherSetup => { if let Some(cb) = HOST.with_borrow(|h| h.weather_setup) { cb(hwnd); } }
         HitAction::WeatherRetry => { let _ = weather::poll_and_refresh(true); paint_widget(id); }
+        HitAction::WeatherTab(tab) => { STATE.with_borrow_mut(|s| { s.weather_tabs.insert(id.to_string(), tab % 2); }); paint_widget(id); }
         HitAction::PhotoPick => { if let Some(cb) = HOST.with_borrow(|h| h.photo_pick) { cb(hwnd, id); } }
         HitAction::MediaPrev => luna::broadcast_cmd(CMD_MEDIA_PREV),
         HitAction::MediaPlayPause => luna::broadcast_cmd(CMD_MEDIA_PLAY_PAUSE),

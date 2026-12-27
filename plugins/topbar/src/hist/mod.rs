@@ -152,3 +152,42 @@ pub(crate) use clipboard::{get_text_capped, open as open_clipboard, set_text};
 use clipboard::PANEL_HW;
 use pack::Packed;
 pub use panel::show;
+
+/// Compact snapshot of clipboard history for the Island Pro Clipboard tab.
+#[derive(Clone, Debug)]
+pub(crate) struct ClipRow {
+    pub(crate) idx: usize,
+    pub(crate) label: String,
+    pub(crate) kind: u8, // 0 text, 1 image, 2 files
+    pub(crate) pinned: bool,
+}
+
+pub(crate) fn pro_snapshot(query: &str) -> Vec<ClipRow> {
+    let q = query.trim().to_lowercase();
+    HIST.with_borrow(|v| {
+        v.iter().enumerate().filter_map(|(idx, e)| {
+            let (kind, raw) = match &e.content {
+                Content::Text(s) => (0u8, s.replace(['\r', '\n', '\t'], " ")),
+                Content::Image { w, h, .. } => (1u8, format!("{w}×{h}")),
+                Content::Files(fs) => (2u8, fs.iter().filter_map(|p| std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned())).collect::<Vec<_>>().join(", ")),
+            };
+            if !q.is_empty() && !raw.to_lowercase().contains(&q) { return None; }
+            let label = raw.chars().take(120).collect();
+            Some(ClipRow { idx, label, kind, pinned: e.pinned })
+        }).collect()
+    })
+}
+
+pub(crate) unsafe fn pro_apply(bar: HWND, idx: usize, paste: bool) -> bool {
+    let Some(entry) = HIST.with_borrow(|v| v.get(idx).cloned()) else { return false };
+    let ok = clipboard::set_entry(bar, &entry);
+    if ok {
+        HIST.with_borrow_mut(|v| store::push(v, entry.content));
+        if paste { crate::keys(&[VK_CONTROL, b'V' as u16]); }
+    }
+    ok
+}
+
+pub(crate) fn pro_toggle_pin(idx: usize) { HIST.with_borrow_mut(|v| store::toggle_pin(v, idx)); }
+pub(crate) fn pro_clear() { HIST.with_borrow_mut(store::clear); }
+pub(crate) fn pro_seq() -> u32 { unsafe { GetClipboardSequenceNumber() } }

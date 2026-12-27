@@ -93,6 +93,14 @@ fn parse_widget_entry(raw: &BTreeMap<String, String>, idx: usize) -> Result<Widg
             None => 100,
         },
         title: get("title").map(unescape_val).unwrap_or_default(),
+        pos_x_dip: match get("x") {
+            Some(v) => Some(v.parse::<i32>().map_err(|_| ParseError::Malformed(format!("bad w.{idx}.x: {v}")))?),
+            None => None,
+        },
+        pos_y_dip: match get("y") {
+            Some(v) => Some(v.parse::<i32>().map_err(|_| ParseError::Malformed(format!("bad w.{idx}.y: {v}")))?),
+            None => None,
+        },
     };
     validate_widget(&w).map_err(ParseError::Malformed)?;
     Ok(w)

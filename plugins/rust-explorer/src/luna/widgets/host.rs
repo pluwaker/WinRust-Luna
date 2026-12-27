@@ -112,6 +112,7 @@ pub(super) unsafe fn on_tick() {
     repaint_where(|w| w.kind == WidgetKind::Spectrum);
     let running: Vec<String> = STATE.with_borrow(|s| s.timers.iter().filter(|(_, t)| t.running).map(|(k, _)| k.clone()).collect());
     if !running.is_empty() || !fired.is_empty() {
+        STATE.with_borrow(|s| s.publish_timer_hud());
         repaint_where(|w| w.kind == WidgetKind::Timer && (running.contains(&w.content_id) || fired.iter().any(|(fid, _)| fid == &w.content_id)));
     }
 }

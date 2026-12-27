@@ -1,6 +1,7 @@
 //! Luna M3 desktop widget host, layered renderers, and edit-mode overlay surface.
 
 mod host;
+mod host_anim;
 mod host_counters;
 mod host_input;
 mod host_notes;
@@ -15,16 +16,21 @@ mod render_lyrics;
 mod render_m5;
 mod render_media;
 mod render_notes;
+mod render_sys_timer;
 mod render_weather;
 mod render_weather_icons;
+mod render_weather_tiles;
 mod state;
 mod state_notes;
 pub(crate) mod surface;
+mod surface_oled;
 mod surface_text;
 #[cfg(test)]
 mod snapshot_test;
 #[cfg(test)]
 mod snapshot_m5_test;
+#[cfg(test)]
+mod snapshot_m6_test;
 
 #[allow(unused_imports)]
 pub(crate) use host::{

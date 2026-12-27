@@ -122,6 +122,26 @@ pub(crate) fn island_stats() -> String {
     text
 }
 
+/// Live system load snapshot `(cpu_pct, ram_pct, gpu_pct, down_bps, up_bps)` for Island Pro.
+pub(crate) fn stats_snapshot() -> (u32, u32, u32, u64, u64) {
+    type Last = (std::time::Instant, (u64, u64), (u32, u32, u32, u64, u64));
+    static NET: Mutex<Rates> = Mutex::new(None);
+    static LAST: Mutex<Option<Last>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap();
+    let now = std::time::Instant::now();
+    if let Some(l) = last.as_ref().filter(|l| now.duration_since(l.0).as_millis() < 900) {
+        return l.2;
+    }
+    let cpu_now = cpu_times();
+    let cpu_pct = last.as_ref().map_or(0, |l| busy(l.1, cpu_now) as u32).min(100);
+    let ram_pct = mem_load().min(100) as u32;
+    let gpu_pct = super::gpu_load().min(100);
+    let (down, up) = rates(&mut NET.lock().unwrap(), net_octets()).unwrap_or((0, 0));
+    let snap = (cpu_pct, ram_pct, gpu_pct, down, up);
+    *last = Some((now, cpu_now, snap));
+    snap
+}
+
 #[cfg(test)]
 mod unit_tests {
     use super::{NetUnit, format_rate};

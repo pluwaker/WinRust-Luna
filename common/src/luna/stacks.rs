@@ -69,12 +69,14 @@ pub fn validate_stacks(stacks: &[StackGroup], widgets: &[WidgetInstance]) -> Res
     Ok(())
 }
 
-/// Validates no overlap except strictly among members of the same `StackGroup` (B12).
+/// Validates no overlap except strictly among members of the same `StackGroup` (B12),
+/// or when either widget is freely positioned in DIP (`pos_x_dip.is_some()`).
 pub fn validate_no_overlap_with_stacks(widgets: &[WidgetInstance], stacks: &[StackGroup]) -> Result<(), String> {
     for i in 0..widgets.len() {
         if !widgets[i].visible { continue; }
         for j in (i + 1)..widgets.len() {
             if !widgets[j].visible { continue; }
+            if widgets[i].is_free_positioned() || widgets[j].is_free_positioned() { continue; }
             if widgets[i].overlaps(&widgets[j]) && !same_stack(stacks, &widgets[i].id, &widgets[j].id) {
                 return Err(format!("overlapping widgets: {} and {}", widgets[i].id, widgets[j].id));
             }

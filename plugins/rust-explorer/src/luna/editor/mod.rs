@@ -1,12 +1,13 @@
 //! Luna desktop edit-mode session, floating top bar, gallery, popover, and native dialogs.
 pub(crate) mod dialogs;
-mod drag_guide;
+pub(crate) mod drag_guide;
 pub(crate) mod gallery;
 mod gallery_draw;
 mod gallery_meta;
 pub(crate) mod normal_menu;
 pub(crate) mod popover;
 pub(crate) mod session;
+mod session_keys;
 mod session_math;
 pub(crate) mod topbar;
 mod ui_util;
@@ -76,6 +77,10 @@ pub(crate) fn on_widget_context(desktop_hwnd: HWND, widget_id: &str, screen_pt: 
 #[allow(dead_code)]
 pub(crate) fn on_key(vk: u32, shift: bool, ctrl: bool) -> bool {
     session::on_key(vk, shift, ctrl)
+}
+
+pub(crate) fn reset_to_preset_layout(desktop_hwnd: HWND) {
+    session::reset_to_preset_layout(desktop_hwnd);
 }
 
 #[allow(dead_code)]

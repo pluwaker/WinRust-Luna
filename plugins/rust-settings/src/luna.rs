@@ -3,17 +3,22 @@
 use super::*;
 use winrust_common::luna as ln;
 
+#[path = "luna_island.rs"]
+mod luna_island;
 #[path = "luna_media.rs"]
 mod luna_media;
 #[path = "luna_profiles.rs"]
 mod luna_profiles;
 #[path = "luna_scenes.rs"]
 mod luna_scenes;
+pub(crate) use luna_island::toggle as toggle_island;
 pub(crate) use luna_media::{cycle_lyrics_source, cycle_media_source, cycle_top_gap, toggle_trace};
 pub(crate) use luna_profiles::{
     change_dock, delete_active as delete_profile, duplicate_active as duplicate_profile,
-    export_active as export_profile, import_file as import_profile, preset_label,
+    export_active as export_profile, import_file as import_profile,
 };
+#[cfg(test)]
+use luna_profiles::preset_label;
 use luna_profiles::PRESET_LUNA05;
 pub(crate) use luna_scenes::change as change_scene;
 
@@ -125,6 +130,7 @@ fn build_rows(profile: &ln::Profile, status: &'static str, has_backup: bool) -> 
         out.extend(luna_profiles::profile_rows(profile));
         out.extend(luna_profiles::dock_rows(profile));
         out.extend(luna_media::rows(profile));
+        out.extend(luna_island::rows(profile));
         out.push(Row::Cycle(
             t!("Восстановить эталон Luna 05", "Restore Luna 05 factory", ar: "استعادة تخطيط Luna 05 الأصلي", ja: "Luna 05 初期配置を復元", pt: "Restaurar padrão Luna 05", zh: "恢复 Luna 05 默认布局", es: "Restaurar Luna 05 de fábrica", de: "Luna 05 Standard wiederherstellen", fr: "Restaurer Luna 05 d’origine", tr: "Luna 05 varsayılanını geri yükle", tw: "還原 Luna 05 預設版面", ko: "Luna 05 기본 배치 복원", uk: "Відновити еталон Luna 05", pl: "Przywróć wzorzec Luna 05").into(),
             String::new,
@@ -312,7 +318,7 @@ mod tests {
         let off = ln::Profile::default();
         let rows_off = build_rows(&off, status_text(true, false), true);
         assert!(has_op(&rows_off, |o| matches!(o, Op::LunaToggle)));
-        assert!(!has_op(&rows_off, |o| matches!(o, Op::LunaPreset | Op::LunaEdit | Op::LunaGallery | Op::LunaMediaSource | Op::LunaLyricsSource | Op::LunaTopGap | Op::LunaTrace | Op::LunaRestoreFactory | Op::LunaRestoreBackup)));
+        assert!(!has_op(&rows_off, |o| matches!(o, Op::LunaPreset | Op::LunaEdit | Op::LunaGallery | Op::LunaMediaSource | Op::LunaLyricsSource | Op::LunaTopGap | Op::LunaTrace | Op::LunaSmartGuides | Op::LunaWidgetAnimations | Op::LunaIslandDashboard | Op::LunaIslandWave | Op::LunaIslandIdlePill | Op::LunaIslandMonitors | Op::LunaRestoreFactory | Op::LunaRestoreBackup)));
 
         let on = ln::Profile {
             enabled: true,
@@ -332,6 +338,12 @@ mod tests {
         assert!(has_op(&rows_no_bak, |o| matches!(o, Op::LunaLyricsSource)));
         assert!(has_op(&rows_no_bak, |o| matches!(o, Op::LunaTopGap)));
         assert!(has_op(&rows_no_bak, |o| matches!(o, Op::LunaTrace)));
+        assert!(has_op(&rows_no_bak, |o| matches!(o, Op::LunaSmartGuides)));
+        assert!(has_op(&rows_no_bak, |o| matches!(o, Op::LunaWidgetAnimations)));
+        assert!(has_op(&rows_no_bak, |o| matches!(o, Op::LunaIslandDashboard)));
+        assert!(has_op(&rows_no_bak, |o| matches!(o, Op::LunaIslandWave)));
+        assert!(has_op(&rows_no_bak, |o| matches!(o, Op::LunaIslandIdlePill)));
+        assert!(has_op(&rows_no_bak, |o| matches!(o, Op::LunaIslandMonitors)));
         assert!(has_op(&rows_no_bak, |o| matches!(o, Op::LunaRestoreFactory)));
         assert!(!has_op(&rows_no_bak, |o| matches!(o, Op::LunaRestoreBackup)));
         assert!(rows_no_bak.iter().any(|r| matches!(r, Row::Info(_, v) if v.contains("11") && v.contains('0'))));

@@ -25,6 +25,7 @@ mod layout;
 mod luna_events;
 mod luna_lyrics;
 mod luna_view;
+mod pro;
 mod screens;
 mod surface;
 mod tick;

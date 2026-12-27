@@ -78,6 +78,7 @@ pub(super) unsafe fn step(screen: Screen) -> bool {
     let has_media = m.is_some();
     let playing = m.as_ref().is_some_and(|m| m.playing);
     let t = now();
+    pro::tick_monitors(t, screen);
     if ST.with_borrow(|s| t < s.out_until) {
         return true; // a screenshot is being taken
     }
@@ -134,19 +135,27 @@ pub(super) unsafe fn step(screen: Screen) -> bool {
         }
         let wide = playing && !timer;
         let (tw, th) = dims(size, wide, m.is_some());
-        // real elapsed time: a late WM_TIMER must not slow the animation down (clamped after a rest)
-        // Instant, not the tick count: that one only moves every 16 ms, and frames come closer than that
+        let pro_on = pro::enabled();
         let at = std::time::Instant::now();
         let dt = s.last_frame.replace(at).map_or(0.016, |last| (at - last).as_secs_f32().clamp(0.001, 0.05)) * speed();
         let animate = winrust_common::motion::enabled();
         let ta = match size {
             _ if stays_away(screen, s.hud.as_ref().is_some_and(|h| h.key)) => 0.0,
             Size::Hidden => 0.0,
-            Size::Nub => NUB_ALPHA,
+            Size::Nub if !pro_on => NUB_ALPHA,
             _ => 1.0,
         };
         let hot_target = if s.hot.is_some() { 1.0 } else { 0.0 };
-        if animate {
+        if pro_on {
+            let (_w, _h, _vw, _vh, _mv) = pro::step_springs(s.w, s.h, s.vw, s.vh, tw, th, dt, animate);
+            (s.w, s.h, s.vw, s.vh) = (_w, _h, _vw, _vh);
+            s.alpha = if animate {
+                let next = s.alpha + (ta - s.alpha) * (1.0 - 0.7f32.powf(dt / speed() / 0.016));
+                if (next - ta).abs() < 0.01 { ta } else { next }
+            } else { ta };
+            s.hot_f = hot_target;
+            if animate && pro::wave_animating(playing) { s.phase += dt; }
+        } else if animate {
             (s.w, s.vw) = spring(s.w, s.vw, tw, dt);
             (s.h, s.vh) = spring(s.h, s.vh, th, dt);
             s.alpha += (ta - s.alpha) * (1.0 - 0.7f32.powf(dt / speed() / 0.016)); // 0.3 per 16 ms, at any frame rate
@@ -172,7 +181,7 @@ pub(super) unsafe fn step(screen: Screen) -> bool {
         }
         let hot_moving = s.hot_f != hot_target;
         // the equalizer moves in the clock pill while music plays; an open island is drawn while the pointer is on it anyway
-        let animating = !settled || hot_moving || (animate && wide && size == Size::Compact && s.alpha > 0.0);
+        let animating = !settled || hot_moving || (animate && wide && size == Size::Compact && s.alpha > 0.0) || (animate && pro::wave_animating(playing) && s.alpha > 0.0);
         // at rest the clock and the countdown are drawn once a second; the line never changes (drawn again now and
         // then all the same: the colours or the screen's scale may have)
         let every = if matches!(size, Size::Nub | Size::Hidden) { 10_000 } else { 1000 };

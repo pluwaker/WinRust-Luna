@@ -9,16 +9,20 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, PostMessageW, 
 
 use crate::style::{self, Corners, Side, Style, write_atomic_bytes};
 
+pub mod anim;
 pub mod assets;
 #[cfg(feature = "audio")]
 mod audio_capture;
 pub mod audio_fft;
 pub mod backup;
 pub mod builder;
+pub mod free_layout;
 pub mod grid;
 pub mod grid_ops;
+pub mod island_state;
 pub mod layout;
 pub mod lyrics;
+pub mod lyrics_karaoke;
 pub mod media;
 pub mod media_prefs;
 pub mod presets;
@@ -31,6 +35,8 @@ pub mod store;
 mod store_notes;
 mod store_timer;
 mod store_weather;
+pub mod text_tools;
+mod text_tools_json;
 pub mod tokens;
 pub mod trace;
 

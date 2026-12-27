@@ -7,6 +7,7 @@ impl State {
     pub(super) fn fold(&mut self) {
         (self.hover, self.pinned, self.block) = (false, false, true);
         self.hud = None;
+        pro::on_hide(self.hwnd);
     }
     pub(super) fn flash(&mut self, glyph: &'static str, text: String, level: i32, ms: u64) {
         self.hud = Some(Hud { glyph, text, level, until: now() + ms, paused: None, key: false });
@@ -135,6 +136,7 @@ pub(super) fn stays_away(screen: Screen, key: bool) -> bool {
 /// Does the open island stay open? `over`: the pointer is on it; `quiet`: ms since the pointer last moved there, or
 /// since it left; `pinned`: a click asked to keep it. Nothing keeps it open for good.
 pub(super) fn stays_open(over: bool, quiet: u64, pinned: bool) -> bool {
+    if pro::user_pinned() { return true; }
     quiet < if pinned { PIN_MS } else if over { IDLE_MS } else { GRACE_MS }
 }
 
@@ -167,6 +169,7 @@ pub(super) fn target(open: bool, hud: bool, rest: u32, timer: bool, covered: boo
 }
 
 pub(super) fn dims(s: Size, wide: bool, has_media: bool) -> (f32, f32) {
+    if let Some(d) = pro::dims(s, has_media) { return d; }
     if let Some(d) = luna_view::dims(s, wide, has_media) { return d; }
     let (w, h) = match s {
         Size::Hidden => (NUB.0, 2.0),

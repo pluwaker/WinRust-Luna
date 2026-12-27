@@ -88,6 +88,13 @@ pub(super) fn apply_stack_select(widget_id: &str, sel: StackSelect<'_>) -> bool 
         }
     }
     let _ = winrust_common::luna::commit_draft(&prof).map(|p| prof = p);
+    if let Some(active_id) = prof.stacks.iter().find(|s| s.id == sid).map(|s| s.active_id.clone()) {
+        let hwnd = HOST.with_borrow(|h| h.wins.get(&active_id).map(|w| w.hwnd));
+        if let Some(hwnd) = hwnd {
+            let delta = match sel { StackSelect::Step(d) => d, StackSelect::Active(_) => 1 };
+            unsafe { super::host_anim::on_stack_step(hwnd, &active_id, delta); }
+        }
+    }
     sync(desk, &prof, None);
     true
 }

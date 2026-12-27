@@ -15,6 +15,12 @@ pub struct MediaPrefs {
     pub dock_magnify: bool,
     pub dock_magnify_pct: u8,
     pub dock_gap_dip: u8,
+    pub smart_guides: bool,
+    pub widget_animations: bool,
+    pub island_dashboard: bool,
+    pub island_wave: bool,
+    pub island_idle_pill: bool,
+    pub island_monitors: bool,
 }
 
 impl Default for MediaPrefs {
@@ -26,6 +32,12 @@ impl Default for MediaPrefs {
             dock_magnify: true,
             dock_magnify_pct: 125,
             dock_gap_dip: 14,
+            smart_guides: true,
+            widget_animations: true,
+            island_dashboard: true,
+            island_wave: true,
+            island_idle_pill: true,
+            island_monitors: true,
         }
     }
 }
@@ -141,6 +153,12 @@ pub fn load_media_prefs_in(d: &Path) -> MediaPrefs {
             "dock_magnify" => p.dock_magnify = v.trim() == "1" || v.trim() == "true",
             "dock_magnify_pct" => p.dock_magnify_pct = v.trim().parse::<u8>().unwrap_or(125).clamp(100, 150),
             "dock_gap_dip" => p.dock_gap_dip = v.trim().parse::<u8>().unwrap_or(14).min(24),
+            "smart_guides" => p.smart_guides = v.trim() == "1" || v.trim() == "true",
+            "widget_animations" => p.widget_animations = v.trim() == "1" || v.trim() == "true",
+            "island_dashboard" => p.island_dashboard = v.trim() == "1" || v.trim() == "true",
+            "island_wave" => p.island_wave = v.trim() == "1" || v.trim() == "true",
+            "island_idle_pill" => p.island_idle_pill = v.trim() == "1" || v.trim() == "true",
+            "island_monitors" => p.island_monitors = v.trim() == "1" || v.trim() == "true",
             _ => {}
         }
     }
@@ -149,13 +167,19 @@ pub fn load_media_prefs_in(d: &Path) -> MediaPrefs {
 
 pub fn save_media_prefs_in(d: &Path, prefs: &MediaPrefs) -> io::Result<()> {
     let text = format!(
-        "pinned_app_id={}\ntrace_enabled={}\ntop_gap_dip={}\ndock_magnify={}\ndock_magnify_pct={}\ndock_gap_dip={}\n",
+        "pinned_app_id={}\ntrace_enabled={}\ntop_gap_dip={}\ndock_magnify={}\ndock_magnify_pct={}\ndock_gap_dip={}\nsmart_guides={}\nwidget_animations={}\nisland_dashboard={}\nisland_wave={}\nisland_idle_pill={}\nisland_monitors={}\n",
         escape_val(prefs.pinned_app_id.trim()),
         u8::from(prefs.trace_enabled),
         prefs.top_gap_dip.min(64),
         u8::from(prefs.dock_magnify),
         prefs.dock_magnify_pct.clamp(100, 150),
         prefs.dock_gap_dip.min(24),
+        u8::from(prefs.smart_guides),
+        u8::from(prefs.widget_animations),
+        u8::from(prefs.island_dashboard),
+        u8::from(prefs.island_wave),
+        u8::from(prefs.island_idle_pill),
+        u8::from(prefs.island_monitors),
     );
     write_atomic_bytes(&d.join("media").join(PREFS_FILE), text.as_bytes())
 }
@@ -227,13 +251,17 @@ mod tests {
         let p = MediaPrefs {
             pinned_app_id: "ru.yandex.desktop.music".into(), trace_enabled: true, top_gap_dip: 12,
             dock_magnify: false, dock_magnify_pct: 140, dock_gap_dip: 18,
+            smart_guides: false, widget_animations: false, island_dashboard: false,
+            island_wave: true, island_idle_pill: false, island_monitors: true,
         };
         save_media_prefs_in(&d, &p).unwrap();
         assert_eq!(load_media_prefs_in(&d), p);
-        // Legacy prefs without dock_* keys get defaults.
+        // Legacy prefs without dock_*/island_*/smart_guides keys get defaults.
         std::fs::write(d.join("media").join(PREFS_FILE), "top_gap_dip=6\n").unwrap();
         let legacy = load_media_prefs_in(&d);
         assert_eq!((legacy.top_gap_dip, legacy.dock_magnify, legacy.dock_magnify_pct, legacy.dock_gap_dip), (6, true, 125, 14));
+        assert!(legacy.smart_guides && legacy.widget_animations && legacy.island_dashboard);
+        assert!(legacy.island_wave && legacy.island_idle_pill && legacy.island_monitors);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -152,6 +152,7 @@ fn render_verification_pngs() {
             DailyPoint { day_label: "2026-12-30".into(), code: 2, min_c: -2.0, max_c: 0.0 },
             DailyPoint { day_label: "2026-12-31".into(), code: 0, min_c: -1.0, max_c: 0.0 },
         ],
+        ..Default::default()
     };
     let wx_c = Canvas::new(344, 344, 96).unwrap();
     render_weather::render_forecast_with(&wx_c, &pal, &inst(WidgetKind::Forecast, 2, 2), Some(&w_cfg), Some(&w_cache), WeatherFreshness::Fresh, no_vis);

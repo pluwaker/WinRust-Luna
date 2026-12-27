@@ -67,6 +67,25 @@ pub(crate) fn dock_magnify_pct() -> u8 { prefs().dock_magnify_pct }
 /// Returns cached `dock_gap_dip` from `MediaPrefs` (`0..=24`, default `14`).
 pub(crate) fn dock_gap_dip() -> u8 { prefs().dock_gap_dip }
 
+/// Returns cached `smart_guides` from `MediaPrefs` (default `true`).
+#[allow(dead_code)]
+pub(crate) fn smart_guides() -> bool { prefs().smart_guides }
+
+/// Returns cached `widget_animations` from `MediaPrefs` (default `true`).
+pub(crate) fn widget_animations() -> bool { prefs().widget_animations }
+
+/// Returns cached `island_dashboard` from `MediaPrefs` (default `true`).
+pub(crate) fn island_dashboard() -> bool { prefs().island_dashboard }
+
+/// Returns cached `island_wave` from `MediaPrefs` (default `true`).
+pub(crate) fn island_wave() -> bool { prefs().island_wave }
+
+/// Returns cached `island_idle_pill` from `MediaPrefs` (default `true`).
+pub(crate) fn island_idle_pill() -> bool { prefs().island_idle_pill }
+
+/// Returns cached `island_monitors` from `MediaPrefs` (default `true`).
+pub(crate) fn island_monitors() -> bool { prefs().island_monitors }
+
 /// Returns cached `MediaPrefs`, loading from disk only when uncached or invalidated.
 pub(crate) fn prefs() -> MediaPrefs {
     if let Ok(g) = prefs_cache().lock() {

@@ -56,8 +56,16 @@ pub fn widget_rect_dip(mon_w_dip: i32, mon_h_dip: i32, w: &WidgetInstance) -> [i
         }
     };
     let raw_y = g.top + w.row as i32 * step;
-    let x = raw_x.clamp(0, mw);
-    let y = raw_y.clamp(0, mh);
+    let cw = rw.clamp(0, mw);
+    let ch = rh.clamp(0, mh);
+    let x = match w.pos_x_dip {
+        Some(fx) => fx.clamp(0, (mw - cw).max(0)),
+        None => raw_x.clamp(0, mw),
+    };
+    let y = match w.pos_y_dip {
+        Some(fy) => fy.clamp(0, (mh - ch).max(0)),
+        None => raw_y.clamp(0, mh),
+    };
     [x, y, rw.max(0).min(mw - x), rh.max(0).min(mh - y)]
 }
 

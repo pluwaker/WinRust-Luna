@@ -1,11 +1,66 @@
 //! Pure grid hit-test, drag threshold, layered Esc resolution, and error copy for Luna edit mode.
 use winrust_common::{
-    luna::{Anchor, GRID_ROWS, MAX_STACK_MEMBERS, Profile, WidgetInstance, grid::{DraftEditor, MoveOutcome, PlaceError}, layout, stacks},
+    luna::{
+        Anchor, GRID_ROWS, MAX_STACK_MEMBERS, Profile, WidgetInstance,
+        free_layout::{self, SnapGuide},
+        grid::{DraftEditor, MoveOutcome, PlaceError},
+        layout, stacks,
+    },
     t,
 };
 use windows_sys::Win32::Foundation::RECT;
 
 pub(super) const STACK_HOLD_MS: u64 = 450;
+
+pub(super) fn px_to_dip(px: i32, dpi: u32) -> i32 {
+    let d = dpi.max(96) as i64;
+    ((px as i64 * 96 + if px >= 0 { d / 2 } else { -(d / 2) }) / d) as i32
+}
+
+pub(super) fn monitor_dip(mon: [i32; 4], dpi: u32) -> (i32, i32) {
+    (px_to_dip((mon[2] - mon[0]).max(0), dpi), px_to_dip((mon[3] - mon[1]).max(0), dpi))
+}
+
+pub(super) fn widget_screen_rect(mon: [i32; 4], dpi: u32, w: &WidgetInstance) -> RECT {
+    let r = layout::widget_rect_px(mon, dpi, w);
+    RECT { left: r[0], top: r[1], right: r[2], bottom: r[3] }
+}
+
+/// Computes snapped free DIP position, preview screen `RECT`, and active smart alignment guides.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn snap_free_rect(
+    prof: &Profile,
+    drag_id: &str,
+    mon: [i32; 4],
+    dpi: u32,
+    raw_screen_x: i32,
+    raw_screen_y: i32,
+    smart_guides: bool,
+) -> Option<(i32, i32, RECT, Vec<SnapGuide>)> {
+    let inst = prof.widgets.iter().find(|w| w.id == drag_id)?;
+    let (mw, mh) = monitor_dip(mon, dpi);
+    let [_, _, cw, ch] = layout::widget_rect_dip(mw, mh, inst);
+    let raw_x_dip = px_to_dip(raw_screen_x - mon[0], dpi);
+    let raw_y_dip = px_to_dip(raw_screen_y - mon[1], dpi);
+    let drag_stack = stacks::stack_of(&prof.stacks, drag_id).map(|s| s.id.as_str());
+    let others: Vec<[i32; 4]> = prof
+        .widgets
+        .iter()
+        .filter(|w| {
+            w.id != drag_id
+                && w.visible
+                && stacks::is_widget_active_in_stack(&prof.stacks, &w.id)
+                && drag_stack.is_none_or(|sid| stacks::stack_of(&prof.stacks, &w.id).map(|s| s.id.as_str()) != Some(sid))
+        })
+        .map(|w| layout::widget_rect_dip(mw, mh, w))
+        .collect();
+    let res = free_layout::snap_widget(raw_x_dip, raw_y_dip, cw, ch, mw, mh, &others, smart_guides);
+    let left = mon[0] + layout::dip_to_px(res.x_dip, dpi);
+    let top = mon[1] + layout::dip_to_px(res.y_dip, dpi);
+    let right = left + layout::dip_to_px(cw, dpi);
+    let bottom = top + layout::dip_to_px(ch, dpi);
+    Some((res.x_dip, res.y_dip, RECT { left, top, right, bottom }, res.guides))
+}
 
 pub(super) fn is_stack_center_hit(r: RECT, sx: i32, sy: i32) -> bool {
     let w = (r.right - r.left).max(1);
@@ -35,7 +90,7 @@ pub(super) fn find_stack_target(
         if stacks::stack_of(&profile.stacks, &w.id).is_some_and(|s| s.ordered_ids.len() >= MAX_STACK_MEMBERS) {
             continue;
         }
-        let r = slot_rect(mon, dpi, w, w.anchor, w.col, w.row);
+        let r = widget_screen_rect(mon, dpi, w);
         if is_stack_center_hit(r, sx, sy) {
             return Some((w.id.clone(), r));
         }
@@ -46,6 +101,7 @@ pub(super) fn find_stack_target(
 pub(super) fn slot_rect(mon: [i32; 4], dpi: u32, w: &WidgetInstance, anchor: Anchor, col: u8, row: u8) -> RECT {
     let mut probe = w.clone();
     probe.anchor = anchor; probe.col = col; probe.row = row;
+    probe.pos_x_dip = None; probe.pos_y_dip = None;
     let r = layout::widget_rect_px(mon, dpi, &probe);
     RECT { left: r[0], top: r[1], right: r[2], bottom: r[3] }
 }
@@ -71,9 +127,10 @@ pub(super) fn place_slots(profile: &Profile, w: &WidgetInstance, mon: [i32; 4], 
     out
 }
 
+#[allow(dead_code)]
 pub(super) fn drag_guide_data(prof: &Profile, id: &str, mon: [i32; 4], dpi: u32, sx: i32, sy: i32, w: u8, h: u8) -> Option<(winrust_common::luna::grid::EditOverlay, windows_sys::Win32::Foundation::RECT, Option<(windows_sys::Win32::Foundation::RECT, bool)>)> {
     let inst = prof.widgets.iter().find(|x| x.id == id)?;
-    let origin = slot_rect(mon, dpi, inst, inst.anchor, inst.col, inst.row);
+    let origin = widget_screen_rect(mon, dpi, inst);
     let slot = hit_grid_slot(mon, dpi, sx, sy, w, h);
     let preview = slot.map(|(a, c, r)| (slot_rect(mon, dpi, inst, a, c, r), can_place_at(prof, id, a, c, r)));
     let ov = winrust_common::luna::grid::EditOverlay {
@@ -187,5 +244,27 @@ mod tests {
         assert_eq!(hit.map(|(id, _)| id), Some("b".into()));
         let cr = slot_rect(mon, 96, &p.widgets[2], Anchor::Left, 0, 1);
         assert!(find_stack_target(&p, "a", 1, 1, mon, 96, (cr.left + cr.right) / 2, (cr.top + cr.bottom) / 2).is_none());
+    }
+
+    #[test]
+    fn snap_free_rect_aligns_edges_centers_and_16_dip_gaps() {
+        let mut p = Profile::default();
+        let mut a = WidgetInstance::new("a", winrust_common::luna::WidgetKind::Photo, Anchor::Left, 0, 0, 1, 1);
+        a.pos_x_dip = Some(200);
+        a.pos_y_dip = Some(200);
+        let mut b = WidgetInstance::new("b", winrust_common::luna::WidgetKind::Photo, Anchor::Left, 1, 0, 1, 1);
+        b.pos_x_dip = Some(600);
+        b.pos_y_dip = Some(400);
+        p.widgets.extend([a, b]);
+        let mon = [0, 0, 1920, 1080];
+
+        // Snap b left edge to a left edge (205 -> 200) and 16-DIP gap below a (200+164+16=380, raw 385 -> 380).
+        let (sx, sy, _, guides) = snap_free_rect(&p, "b", mon, 96, 205, 385, true).unwrap();
+        assert_eq!((sx, sy), (200, 380));
+        assert_eq!(guides.len(), 2);
+
+        // Disabled smart guides keep exact clamped coordinates and emit no lines.
+        let (fx, fy, _, fguides) = snap_free_rect(&p, "b", mon, 96, 205, 385, false).unwrap();
+        assert_eq!((fx, fy, fguides.len()), (205, 385, 0));
     }
 }

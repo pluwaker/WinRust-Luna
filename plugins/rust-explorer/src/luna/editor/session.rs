@@ -2,22 +2,24 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 use std::{cell::RefCell, collections::HashMap, time::Instant};
 use winrust_common::{
-    luna::{self, Anchor, Profile, WidgetInstance, WidgetKind, grid::{DraftEditor, EditOverlay, MoveOutcome}},
+    luna::{self, Anchor, Profile, WidgetInstance, WidgetKind, grid::{DraftEditor, EditOverlay, MoveOutcome}, media_prefs},
     t, tf,
 };
 use windows_sys::Win32::{
     Foundation::{HWND, POINT},
-    UI::{
-        Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_TAB, VK_UP},
-        WindowsAndMessaging::{GetSystemMetrics, IDYES, MB_ICONQUESTION, MB_YESNO, MessageBoxW, SM_CXDRAG, SM_CYDRAG},
-    },
+    UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXDRAG, SM_CYDRAG},
 };
 
-use super::{drag_guide, gallery, popover, session_math::{EscAction, STACK_HOLD_MS, drag_guide_data, exceeds_drag_threshold, find_stack_target, hit_grid_slot, place_slots, resolve_esc, slot_rect}, topbar, ui_util};
+use super::{drag_guide, gallery, popover, session_math::{STACK_HOLD_MS, exceeds_drag_threshold, find_stack_target, place_slots, slot_rect, snap_free_rect, widget_screen_rect}, topbar, ui_util};
+pub(crate) use super::session_keys::{on_key, reset_to_preset_layout};
 pub(crate) use super::session_math::place_error_text;
 
 #[derive(Clone)]
-struct DragState { widget_id: String, start_x: i32, start_y: i32, started: bool, w: u8, h: u8, stack_hover: Option<(String, Instant)>, last_pt: POINT }
+struct DragState {
+    widget_id: String, start_x: i32, start_y: i32, grab_dx: i32, grab_dy: i32,
+    started: bool, w: u8, h: u8, stack_hover: Option<(String, Instant)>,
+    last_pt: POINT, snapped_dip: Option<(i32, i32)>,
+}
 struct SessionState { desktop_hwnd: HWND, draft: DraftEditor, overlay: EditOverlay, drag: Option<DragState>, error: Option<String>, pending_custom: HashMap<String, (String, String)> }
 thread_local! { static SESSION: RefCell<Option<SessionState>> = const { RefCell::new(None) }; }
 
@@ -32,7 +34,24 @@ fn apply_pending_custom(p: &mut Profile, meta: &HashMap<String, (String, String)
 
 pub(crate) fn is_active() -> bool { SESSION.with_borrow(|s| s.is_some()) }
 pub(crate) fn is_dirty() -> bool { SESSION.with_borrow(|s| s.as_ref().is_some_and(|st| st.draft.is_dirty())) }
+pub(crate) fn is_drag_started() -> bool { SESSION.with_borrow(|s| s.as_ref().is_some_and(|st| st.drag.as_ref().is_some_and(|d| d.started))) }
+pub(crate) fn selected_id() -> Option<String> { SESSION.with_borrow(|s| s.as_ref().and_then(|st| st.overlay.selected_id.clone())) }
 pub(crate) fn last_error() -> Option<String> { SESSION.with_borrow(|s| s.as_ref().and_then(|st| st.error.clone())) }
+pub(super) fn cancel_drag() { let _ = clear_drag(); notify_ui(); }
+pub(super) fn clear_selection_and_error() {
+    SESSION.with_borrow_mut(|s| if let Some(st) = s.as_mut() { st.overlay.selected_id = None; st.error = None; });
+    notify_ui();
+}
+pub(super) fn cycle_selection(shift: bool) {
+    SESSION.with_borrow_mut(|s| {
+        let Some(st) = s.as_mut() else { return; };
+        let vis: Vec<String> = st.draft.profile().widgets.iter().filter(|w| w.visible).map(|w| w.id.clone()).collect();
+        if vis.is_empty() { return; }
+        let cur = st.overlay.selected_id.as_deref().and_then(|id| vis.iter().position(|x| x == id)).unwrap_or(0);
+        st.overlay.selected_id = Some(vis[if shift { (cur + vis.len() - 1) % vis.len() } else { (cur + 1) % vis.len() }].clone());
+    });
+    notify_ui();
+}
 pub(crate) fn overlay() -> Option<EditOverlay> { SESSION.with_borrow(|s| s.as_ref().map(|st| st.overlay.clone())) }
 pub(crate) fn draft_profile() -> Option<Profile> {
     SESSION.with_borrow(|s| s.as_ref().map(|st| { let mut p = st.draft.profile().clone(); apply_pending_custom(&mut p, &st.pending_custom); p }))
@@ -99,11 +118,17 @@ pub(crate) fn on_destroy() {
 pub(crate) fn on_pointer_down(h: HWND, widget_id: &str, pt: POINT) {
     if !is_active() { enter_edit(h); }
     drag_guide::close(); popover::close();
+    let (mon, dpi) = ui_util::primary_monitor();
     let changed = SESSION.with_borrow_mut(|s| {
         let st = s.as_mut()?;
         let w = st.draft.profile().widgets.iter().find(|w| w.id == widget_id)?;
+        let r = widget_screen_rect(mon, dpi, w);
         st.overlay.selected_id = Some(widget_id.to_string());
-        st.drag = Some(DragState { widget_id: widget_id.to_string(), start_x: pt.x, start_y: pt.y, started: false, w: w.w, h: w.h, stack_hover: None, last_pt: pt });
+        st.drag = Some(DragState {
+            widget_id: widget_id.to_string(), start_x: pt.x, start_y: pt.y,
+            grab_dx: pt.x - r.left, grab_dy: pt.y - r.top,
+            started: false, w: w.w, h: w.h, stack_hover: None, last_pt: pt, snapped_dip: None,
+        });
         Some(())
     });
     if changed.is_some() { notify_ui(); }
@@ -113,6 +138,7 @@ pub(crate) fn on_pointer_move(pt: POINT) {
     let (mon, dpi) = ui_util::primary_monitor();
     let (sys_x, sys_y) = unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
     let min_5 = ui_util::sc(5, dpi);
+    let smart_guides = media_prefs::load_media_prefs().smart_guides;
     let guide_info = SESSION.with_borrow_mut(|s| {
         let st = s.as_mut()?;
         let d = st.drag.as_mut()?;
@@ -121,7 +147,13 @@ pub(crate) fn on_pointer_move(pt: POINT) {
             d.started = true;
         }
         d.last_pt = pt;
-        let (mut ov, origin, mut preview) = drag_guide_data(st.draft.profile(), &d.widget_id, mon, dpi, pt.x, pt.y, d.w, d.h)?;
+        let origin = {
+            let inst = st.draft.profile().widgets.iter().find(|w| w.id == d.widget_id)?;
+            widget_screen_rect(mon, dpi, inst)
+        };
+        let (sx_dip, sy_dip, snap_r, mut guides) = snap_free_rect(st.draft.profile(), &d.widget_id, mon, dpi, pt.x - d.grab_dx, pt.y - d.grab_dy, smart_guides)?;
+        d.snapped_dip = Some((sx_dip, sy_dip));
+        let mut preview = Some((snap_r, true));
         let mut stack_label = None;
         let mut arm_timer = false;
         if let Some((tid, trect)) = find_stack_target(st.draft.profile(), &d.widget_id, d.w, d.h, mon, dpi, pt.x, pt.y) {
@@ -131,23 +163,20 @@ pub(crate) fn on_pointer_move(pt: POINT) {
                     if now.duration_since(*at).as_millis() as u64 >= STACK_HOLD_MS {
                         stack_label = Some(t!("Сложить", "Stack", tw: "堆疊").to_string());
                         preview = Some((trect, true));
-                        ov.forbidden = false;
+                        guides.clear();
                     }
                 }
-                _ => {
-                    d.stack_hover = Some((tid, now));
-                    arm_timer = true;
-                }
+                _ => { d.stack_hover = Some((tid, now)); arm_timer = true; }
             }
         } else {
             d.stack_hover = None;
         }
-        ov.active_page = st.overlay.active_page;
-        st.overlay = ov;
-        Some((st.desktop_hwnd, origin, preview, stack_label, arm_timer))
+        st.overlay.selected_id = Some(d.widget_id.clone());
+        st.overlay.forbidden = false;
+        Some((st.desktop_hwnd, origin, preview, guides, stack_label, arm_timer))
     });
-    if let Some((desk, origin, preview, stack_label, arm_timer)) = guide_info {
-        drag_guide::show_drag(desk, mon, dpi, origin, preview, stack_label, arm_timer);
+    if let Some((desk, origin, preview, guides, stack_label, arm_timer)) = guide_info {
+        drag_guide::show_drag(desk, mon, dpi, origin, preview, guides, stack_label, arm_timer);
         if !desk.is_null() { super::super::sync(desk); }
     }
 }
@@ -183,14 +212,18 @@ pub(crate) fn on_pointer_up(pt: POINT) {
                     st.overlay.selected_id = Some(drag.widget_id.clone());
                 }
             });
-        } else if let Some((a, c, r)) = hit_grid_slot(mon, dpi, pt.x, pt.y, drag.w, drag.h) {
-            let blocked = SESSION.with_borrow_mut(|s| {
-                let st = s.as_mut()?;
-                let b = st.draft.move_or_swap(&drag.widget_id, a, c, r) == MoveOutcome::Blocked;
-                st.error = b.then(|| t!("Нельзя переместить виджет сюда.", "Can't move widget here.", tw: "無法將微件移至此處。").into());
-                Some(b)
+        } else {
+            let smart_guides = media_prefs::load_media_prefs().smart_guides;
+            SESSION.with_borrow_mut(|s| {
+                let Some(st) = s.as_mut() else { return; };
+                let target_dip = drag.snapped_dip.or_else(|| {
+                    snap_free_rect(st.draft.profile(), &drag.widget_id, mon, dpi, pt.x - drag.grab_dx, pt.y - drag.grab_dy, smart_guides).map(|(x, y, _, _)| (x, y))
+                });
+                if let Some((x_dip, y_dip)) = target_dip {
+                    let b = st.draft.move_free(&drag.widget_id, x_dip, y_dip) == MoveOutcome::Blocked;
+                    st.error = b.then(|| t!("Нельзя переместить виджет сюда.", "Can't move widget here.", tw: "無法將微件移至此處。").into());
+                }
             });
-            let _ = blocked;
         }
     }
     drag_guide::close();
@@ -245,45 +278,4 @@ pub(crate) fn add_custom_widget(template_id: &str, title: &str, w: u8, h: u8) ->
     SESSION.with_borrow_mut(|s| { if let Some(st) = s.as_mut() { st.pending_custom.insert(id.clone(), (template_id.to_string(), title.to_string())); } });
     notify_ui();
     Ok(id)
-}
-
-pub(crate) fn on_key(vk: u32, shift: bool, ctrl: bool) -> bool {
-    if !is_active() { return false; }
-    if vk == VK_ESCAPE as u32 {
-        let dragging = drag_guide::is_placing() || SESSION.with_borrow(|s| s.as_ref().is_some_and(|st| st.drag.as_ref().is_some_and(|d| d.started)));
-        match resolve_esc(dragging, popover::is_open(), gallery::is_open(), is_dirty()) {
-            EscAction::CancelDrag => { drag_guide::close(); let _ = clear_drag(); notify_ui(); }
-            EscAction::ClosePopover => popover::close(),
-            EscAction::CloseGallery => gallery::close(),
-            EscAction::ConfirmDiscard => {
-                let h = desktop_hwnd();
-                let title = crate::w(t!("Отменить изменения?", "Discard changes?", tw: "捨棄變更？"));
-                let body = crate::w(t!("Несохранённые изменения расположения будут потеряны.", "Unsaved layout changes will be lost.", tw: "未儲存的版面變更將會遺失。"));
-                if unsafe { MessageBoxW(h, body.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION) } == IDYES { exit_edit(h, false); }
-            }
-            EscAction::ExitDiscard => exit_edit(desktop_hwnd(), false),
-        }
-        return true;
-    }
-    if ctrl && vk == b'Z' as u32 { mutate_draft(|d| { d.undo(); }); return true; }
-    if ctrl && vk == b'Y' as u32 { mutate_draft(|d| { d.redo(); }); return true; }
-    if vk == VK_TAB as u32 {
-        SESSION.with_borrow_mut(|s| {
-            let Some(st) = s.as_mut() else { return; };
-            let vis: Vec<String> = st.draft.profile().widgets.iter().filter(|w| w.visible).map(|w| w.id.clone()).collect();
-            if vis.is_empty() { return; }
-            let cur = st.overlay.selected_id.as_deref().and_then(|id| vis.iter().position(|x| x == id)).unwrap_or(0);
-            st.overlay.selected_id = Some(vis[if shift { (cur + vis.len() - 1) % vis.len() } else { (cur + 1) % vis.len() }].clone());
-        });
-        notify_ui();
-        return true;
-    }
-    let dir = match vk as u16 { VK_LEFT => (-1i8, 0i8), VK_RIGHT => (1, 0), VK_UP => (0, -1), VK_DOWN => (0, 1), _ => return false };
-    let Some(id) = SESSION.with_borrow(|s| s.as_ref().and_then(|st| st.overlay.selected_id.clone())) else { return false; };
-    if shift {
-        if let Some(Err(e)) = mutate_draft(|d| d.cycle_size(&id, if dir.0 > 0 || dir.1 > 0 { 1 } else { -1 })) { set_error(Some(place_error_text(e).into())); }
-    } else if mutate_draft(|d| d.nudge(&id, dir.0, dir.1)) == Some(MoveOutcome::Blocked) {
-        set_error(Some(t!("Край сетки или недостаточно места.", "Grid edge or not enough room.", tw: "已達網格邊界或空間不足。").into()));
-    }
-    true
 }

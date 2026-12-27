@@ -106,7 +106,8 @@ pub(super) unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>, alert: 
     let left_ms = timer_end.saturating_sub(now()) as i64 + 999;
     let asking = agent::lock().card.is_some();
     let status = agent::status(now());
-    if !asking && luna_view::draw(dc, w, h, top_pad, mid, lh, m, alert, phase, hot, hot_f, &fonts, (bg, white, dim, accent)) {
+    if !asking && pro::draw(dc, w, h, top_pad, lh, m, alert, phase, &fonts, accent) {
+    } else if !asking && luna_view::draw(dc, w, h, top_pad, mid, lh, m, alert, phase, hot, hot_f, &fonts, (bg, white, dim, accent)) {
     } else if asking && lh > COMPACT.1 + 8.0 {
         card::draw(dc, w, h, top_pad, hot, fonts.semi, fonts.small, card::Colors { bg, white, dim, accent });
     } else if !alert && !asking && lh > (COMPACT.1 + EXPANDED_IDLE.1) / 2.0 {

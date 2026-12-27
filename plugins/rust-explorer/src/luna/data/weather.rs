@@ -78,6 +78,17 @@ pub(crate) fn parse_geocoding(payload: &str) -> Result<Vec<WeatherConfig>, Strin
     Ok(out)
 }
 
+fn hhmm_from_iso(s: &str) -> String {
+    s.split('T').nth(1).map(|t| t.get(..5).unwrap_or(t)).unwrap_or("").to_string()
+}
+
+fn pressure_trend(cur: f32, h_press: &[Json], start: usize) -> i8 {
+    let future = h_press.get(start + 3).and_then(Json::as_f64).map(|v| v as f32);
+    let Some(next) = future else { return 0; };
+    let diff = next - cur;
+    if diff >= 0.8 { 1 } else if diff <= -0.8 { -1 } else { 0 }
+}
+
 pub(crate) fn parse_forecast(payload: &str, fetched_utc_ms: u64) -> Result<WeatherCache, String> {
     let root = weather_json::parse(payload).ok_or_else(|| "invalid forecast JSON".to_string())?;
     let cur = root.get("current").ok_or_else(|| "missing current weather".to_string())?;
@@ -85,13 +96,24 @@ pub(crate) fn parse_forecast(payload: &str, fetched_utc_ms: u64) -> Result<Weath
     let code = cur.get("weather_code").and_then(Json::as_f64).unwrap_or(0.0).max(0.0) as u16;
     let cur_time = cur.get("time").and_then(Json::as_str);
 
+    let wind_kmh = cur.get("wind_speed_10m").and_then(Json::as_f64).unwrap_or(0.0).max(0.0) as f32;
+    let wind_deg = (cur.get("wind_direction_10m").and_then(Json::as_f64).unwrap_or(0.0).rem_euclid(360.0)).round() as u16;
+    let humidity_pct = cur.get("relative_humidity_2m").and_then(Json::as_f64).unwrap_or(0.0).round().clamp(0.0, 100.0) as u8;
+    let pressure_f = cur.get("surface_pressure").and_then(Json::as_f64).unwrap_or(0.0).max(0.0) as f32;
+    let cur_precip = cur.get("precipitation").and_then(Json::as_f64).unwrap_or(0.0).max(0.0) as f32;
+    let cur_uv = cur.get("uv_index").and_then(Json::as_f64).unwrap_or(0.0).max(0.0) as f32;
+
     let daily_obj = root.get("daily");
     let d_times = daily_obj.and_then(|d| d.get("time")).and_then(Json::as_arr).unwrap_or(&[]);
     let d_codes = daily_obj.and_then(|d| d.get("weather_code")).and_then(Json::as_arr).unwrap_or(&[]);
     let d_max = daily_obj.and_then(|d| d.get("temperature_2m_max")).and_then(Json::as_arr).unwrap_or(&[]);
     let d_min = daily_obj.and_then(|d| d.get("temperature_2m_min")).and_then(Json::as_arr).unwrap_or(&[]);
+    let d_sunrise = daily_obj.and_then(|d| d.get("sunrise")).and_then(Json::as_arr).unwrap_or(&[]);
+    let d_sunset = daily_obj.and_then(|d| d.get("sunset")).and_then(Json::as_arr).unwrap_or(&[]);
+    let d_precip = daily_obj.and_then(|d| d.get("precipitation_sum")).and_then(Json::as_arr).unwrap_or(&[]);
+    let d_uv = daily_obj.and_then(|d| d.get("uv_index_max")).and_then(Json::as_arr).unwrap_or(&[]);
     let mut daily = Vec::new();
-    for i in 0..d_times.len().min(5) {
+    for i in 0..d_times.len().min(7) {
         let label = d_times[i].as_str().unwrap_or("").to_string();
         let (Some(lo), Some(hi)) = (d_min.get(i).and_then(Json::as_f64), d_max.get(i).and_then(Json::as_f64)) else { continue };
         let c = d_codes.get(i).and_then(Json::as_f64).unwrap_or(0.0).max(0.0) as u16;
@@ -99,12 +121,24 @@ pub(crate) fn parse_forecast(payload: &str, fetched_utc_ms: u64) -> Result<Weath
     }
     let min_c = daily.first().map(|d| d.min_c).unwrap_or(temp_c);
     let max_c = daily.first().map(|d| d.max_c).unwrap_or(temp_c);
+    let sunrise = d_sunrise.first().and_then(Json::as_str).map(hhmm_from_iso).unwrap_or_default();
+    let sunset = d_sunset.first().and_then(Json::as_str).map(hhmm_from_iso).unwrap_or_default();
+    let precip_today_mm = d_precip.first().and_then(Json::as_f64).map(|v| v.max(0.0) as f32).unwrap_or(cur_precip);
+    let uv_index = d_uv.first().and_then(Json::as_f64).map(|v| v.max(0.0) as f32).unwrap_or(cur_uv);
+    let uv_tomorrow = d_uv.get(1).and_then(Json::as_f64).map(|v| v.max(0.0) as f32).unwrap_or(uv_index);
 
     let hourly_obj = root.get("hourly");
     let h_times = hourly_obj.and_then(|h| h.get("time")).and_then(Json::as_arr).unwrap_or(&[]);
     let h_temps = hourly_obj.and_then(|h| h.get("temperature_2m")).and_then(Json::as_arr).unwrap_or(&[]);
     let h_codes = hourly_obj.and_then(|h| h.get("weather_code")).and_then(Json::as_arr).unwrap_or(&[]);
+    let h_dew = hourly_obj.and_then(|h| h.get("dew_point_2m")).and_then(Json::as_arr).unwrap_or(&[]);
+    let h_press = hourly_obj.and_then(|h| h.get("surface_pressure")).and_then(Json::as_arr).unwrap_or(&[]);
     let start = weather_fmt::find_hourly_start(h_times, cur_time);
+    let dew_point_c = cur.get("dew_point_2m").and_then(Json::as_f64)
+        .or_else(|| h_dew.get(start).and_then(Json::as_f64))
+        .unwrap_or(temp_c as f64) as f32;
+    let pressure_hpa = pressure_f.round() as u16;
+    let pressure_rising = if pressure_f > 0.0 { pressure_trend(pressure_f, h_press, start) } else { 0 };
     let mut hourly = Vec::new();
     for i in start..h_times.len().min(start + 6) {
         let label = h_times[i].as_str().and_then(|s| s.split('T').nth(1)).unwrap_or("").to_string();
@@ -112,7 +146,12 @@ pub(crate) fn parse_forecast(payload: &str, fetched_utc_ms: u64) -> Result<Weath
         let c = h_codes.get(i).and_then(Json::as_f64).unwrap_or(0.0).max(0.0) as u16;
         hourly.push(HourlyPoint { hour_label: label, temp_c: t as f32, code: c });
     }
-    Ok(WeatherCache { fetched_utc_ms, temp_c, code, min_c, max_c, hourly, daily })
+    Ok(WeatherCache {
+        fetched_utc_ms, temp_c, code, min_c, max_c, hourly, daily,
+        wind_kmh, wind_deg: wind_deg.min(360), humidity_pct, dew_point_c,
+        pressure_hpa, pressure_rising, sunrise, sunset,
+        precip_today_mm, uv_index, uv_tomorrow,
+    })
 }
 
 /// Searches cities via Open-Meteo geocoding (synchronous; call from worker thread or via `search_cities_async`).
@@ -182,7 +221,7 @@ pub(crate) fn poll_and_refresh(force: bool) -> bool {
             s.rx = Some(rx);
             std::thread::spawn(move || {
                 let url = format!(
-                    "https://api.open-meteo.com/v1/forecast?latitude={:.4}&longitude={:.4}&current=temperature_2m,weather_code&hourly=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=5",
+                    "https://api.open-meteo.com/v1/forecast?latitude={:.4}&longitude={:.4}&current=temperature_2m,weather_code,wind_speed_10m,wind_direction_10m,relative_humidity_2m,dew_point_2m,surface_pressure,precipitation,uv_index&hourly=temperature_2m,weather_code,dew_point_2m,surface_pressure&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_sum,uv_index_max&timezone=auto&forecast_days=7",
                     cfg.lat, cfg.lon
                 );
                 let res = curl_https(&url).and_then(|body| parse_forecast(&body, now_utc_ms()));
@@ -226,16 +265,19 @@ mod tests {
         assert!((cities[0].lat - 52.52).abs() < 0.001);
 
         let fc = r#"{
-            "current":{"temperature_2m":14.3,"weather_code":2},
-            "hourly":{"time":["2026-12-27T12:00","2026-12-27T13:00"],"temperature_2m":[14.0,15.5],"weather_code":[2,1]},
-            "daily":{"time":["2026-12-27","2026-12-28"],"weather_code":[2,61],"temperature_2m_min":[8.0,6.5],"temperature_2m_max":[16.0,11.0]}
+            "current":{"temperature_2m":14.3,"weather_code":2,"wind_speed_10m":12.5,"wind_direction_10m":245,"relative_humidity_2m":64,"dew_point_2m":7.6,"surface_pressure":1016.2,"precipitation":0.4,"uv_index":3.1},
+            "hourly":{"time":["2026-12-27T12:00","2026-12-27T13:00","2026-12-27T14:00","2026-12-27T15:00"],"temperature_2m":[14.0,15.5,16.0,15.8],"weather_code":[2,1,1,2],"surface_pressure":[1016.0,1016.5,1017.0,1017.5]},
+            "daily":{"time":["2026-12-27","2026-12-28","2026-12-29","2026-12-30","2026-12-31","2027-01-01","2027-01-02"],"weather_code":[2,61,3,2,0,1,71],"temperature_2m_min":[8.0,6.5,5.0,4.0,2.0,1.0,-1.0],"temperature_2m_max":[16.0,11.0,9.0,8.0,6.0,5.0,2.0],"sunrise":["2026-12-27T08:12"],"sunset":["2026-12-27T16:04"],"precipitation_sum":[1.8,4.0],"uv_index_max":[2.6,1.4]}
         }"#;
         let cache = parse_forecast(fc, 123_456).unwrap();
         assert_eq!(cache.code, 2);
-        assert_eq!(cache.hourly.len(), 2);
+        assert_eq!(cache.hourly.len(), 4);
         assert_eq!(cache.hourly[0].hour_label, "12:00");
-        assert_eq!(cache.daily.len(), 2);
+        assert_eq!(cache.daily.len(), 7);
         assert_eq!(cache.daily[0].day_label, "2026-12-27");
+        assert_eq!((cache.wind_deg, cache.humidity_pct, cache.pressure_hpa, cache.pressure_rising), (245, 64, 1016, 1));
+        assert_eq!((cache.sunrise.as_str(), cache.sunset.as_str()), ("08:12", "16:04"));
+        assert!((cache.precip_today_mm - 1.8).abs() < 0.01 && (cache.uv_index - 2.6).abs() < 0.01 && (cache.uv_tomorrow - 1.4).abs() < 0.01);
     }
 
     #[test]

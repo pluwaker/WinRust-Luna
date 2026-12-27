@@ -55,3 +55,22 @@ pub fn resize_candidate(widgets: &[WidgetInstance], idx: usize, nw: u8, nh: u8) 
     }
     Err(if saw_fit { PlaceError::Collision } else { PlaceError::OutOfBounds })
 }
+
+pub(super) fn apply_move_free(widgets: &mut [WidgetInstance], stacks: &[super::stacks::StackGroup], id: &str, x_dip: i32, y_dip: i32) {
+    if let Some(st) = super::stacks::stack_of(stacks, id).cloned() {
+        for mid in &st.ordered_ids {
+            if let Some(m) = widgets.iter_mut().find(|w| &w.id == mid) {
+                m.pos_x_dip = Some(x_dip);
+                m.pos_y_dip = Some(y_dip);
+            }
+        }
+    } else if let Some(w) = widgets.iter_mut().find(|w| w.id == id) {
+        w.pos_x_dip = Some(x_dip);
+        w.pos_y_dip = Some(y_dip);
+    }
+}
+
+pub(super) fn clamp_nudge_free(w: &WidgetInstance, dx_dip: i32, dy_dip: i32, mon_w_dip: i32, mon_h_dip: i32) -> (i32, i32) {
+    let [cx, cy, cw, ch] = super::layout::widget_rect_dip(mon_w_dip, mon_h_dip, w);
+    (cx.saturating_add(dx_dip).clamp(0, (mon_w_dip.max(0) - cw).max(0)), cy.saturating_add(dy_dip).clamp(0, (mon_h_dip.max(0) - ch).max(0)))
+}

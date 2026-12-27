@@ -137,6 +137,8 @@ pub struct WidgetInstance {
     pub crop_y: u8,
     pub zoom: u16,
     pub title: String,
+    pub pos_x_dip: Option<i32>,
+    pub pos_y_dip: Option<i32>,
 }
 
 impl WidgetInstance {
@@ -156,7 +158,13 @@ impl WidgetInstance {
             crop_y: 50,
             zoom: 100,
             title: String::new(),
+            pos_x_dip: None,
+            pos_y_dip: None,
         }
+    }
+
+    pub fn is_free_positioned(&self) -> bool {
+        self.pos_x_dip.is_some()
     }
 
     pub fn fits_grid(&self) -> bool {
@@ -235,6 +243,12 @@ pub(super) fn validate_widget(w: &WidgetInstance) -> Result<(), String> {
     if w.crop_x > 100 || w.crop_y > 100 || !(100..=300).contains(&w.zoom) {
         return Err(format!("invalid crop/zoom in {}", w.id));
     }
+    if let Some(x) = w.pos_x_dip {
+        if !(-16384..=16384).contains(&x) { return Err(format!("pos_x_dip out of range in {}", w.id)); }
+    }
+    if let Some(y) = w.pos_y_dip {
+        if !(-16384..=16384).contains(&y) { return Err(format!("pos_y_dip out of range in {}", w.id)); }
+    }
     Ok(())
 }
 
@@ -243,6 +257,7 @@ pub fn validate_no_overlap(widgets: &[WidgetInstance]) -> Result<(), String> {
         if !widgets[i].visible { continue; }
         for j in (i + 1)..widgets.len() {
             if !widgets[j].visible { continue; }
+            if widgets[i].is_free_positioned() || widgets[j].is_free_positioned() { continue; }
             if widgets[i].overlaps(&widgets[j]) {
                 return Err(format!("overlapping widgets: {} and {}", widgets[i].id, widgets[j].id));
             }
@@ -266,4 +281,6 @@ pub(super) fn fmt_widget(out: &mut String, idx: usize, w: &WidgetInstance) {
     if w.crop_y != 50 { out.push_str(&format!("w.{idx}.crop_y={}\n", w.crop_y)); }
     if w.zoom != 100 { out.push_str(&format!("w.{idx}.zoom={}\n", w.zoom)); }
     if !w.title.is_empty() { out.push_str(&format!("w.{idx}.title={}\n", escape_val(&w.title))); }
+    if let Some(x) = w.pos_x_dip { out.push_str(&format!("w.{idx}.x={x}\n")); }
+    if let Some(y) = w.pos_y_dip { out.push_str(&format!("w.{idx}.y={y}\n")); }
 }

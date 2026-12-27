@@ -1,6 +1,10 @@
 //! Shared runtime state, hit-target definitions, debounced notes saving, and timer persistence (B07–B09).
 use std::{cell::RefCell, collections::HashMap, time::{Duration, Instant}};
-use winrust_common::luna::{builder::LayerAction, store::{TimerState, load_timers, save_timers}};
+use winrust_common::luna::{
+    builder::LayerAction,
+    island_state::{self, TimerHudSnapshot},
+    store::{TimerState, load_timers, save_timers},
+};
 use windows_sys::Win32::Foundation::RECT;
 use super::{super::data::{calendar, weather}, state_notes::NoteState};
 
@@ -21,6 +25,7 @@ pub(crate) enum HitAction {
     CalHome,
     WeatherSetup,
     WeatherRetry,
+    WeatherTab(u8),
     PageSwitch(u8),
     PhotoPick,
     MediaPrev,
@@ -87,6 +92,8 @@ pub(crate) struct WidgetState {
     pub note_row_rects: HashMap<String, Vec<(u64, RECT)>>,
     pub stack_rects: HashMap<String, RECT>,
     pub lyrics_scroll: HashMap<String, LyricsScroll>,
+    pub weather_tabs: HashMap<String, u8>,
+    pub last_lyric_line: HashMap<String, Option<usize>>,
     pub active_page: u8,
     pub compact: bool,
 }
@@ -108,6 +115,8 @@ impl WidgetState {
             note_row_rects: HashMap::new(),
             stack_rects: HashMap::new(),
             lyrics_scroll: HashMap::new(),
+            weather_tabs: HashMap::new(),
+            last_lyric_line: HashMap::new(),
             active_page: 0,
             compact: false,
         }
@@ -177,6 +186,23 @@ impl WidgetState {
     pub(crate) fn persist_timers(&self) {
         let list: Vec<TimerState> = self.timers.values().cloned().collect();
         let _ = save_timers(&list);
+        self.publish_timer_hud();
+    }
+
+    pub(crate) fn publish_timer_hud(&self) {
+        let now = weather::now_utc_ms();
+        let primary = self.timers.values().find(|t| t.running)
+            .or_else(|| self.timers.get("timer-main"))
+            .or_else(|| self.timers.values().next());
+        let Some(t) = primary else { return; };
+        let snap = TimerHudSnapshot {
+            label: if t.id == "timer-main" { "Timer".into() } else { t.id.clone() },
+            remain_secs: t.effective_remaining_ms(now).div_ceil(1000),
+            total_secs: t.duration_secs as u64,
+            running: t.running,
+            updated_utc_ms: now,
+        };
+        let _ = island_state::save_timer_hud(&snap);
     }
 
     pub(crate) fn timer_toggle(&mut self, content_id: &str) {

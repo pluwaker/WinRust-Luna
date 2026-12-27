@@ -45,6 +45,7 @@ pub(super) unsafe fn button_at(x: i32, y: i32) -> Option<(RECT, Btn)> {
 }
 
 pub(super) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(res) = pro::on_msg(h, msg, wp, lp) { return res; }
     match msg {
         WM_TIMER if wp == TIMER => {
             let t = now();
@@ -126,7 +127,7 @@ pub(super) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
                 }
                 (c, over.is_some() && !s.hover && !s.block, s.hover || s.pinned || asking)
             });
-            set_through(h, !open && !luna_view::pill_hit(over, alert, asking));
+            set_through(h, !open && !luna_view::pill_hit(over, alert, asking) && !pro::pill_interactive());
             if ST.with_borrow(|s| t.saturating_sub(s.last_watch) >= 80) {
                 ST.with_borrow_mut(|s| s.last_watch = t);
                 watch(t);

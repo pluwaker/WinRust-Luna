@@ -18,6 +18,7 @@ pub(crate) const PROFILES: usize = 822;
 pub(crate) const PRESET_LUNA05: usize = 823;
 pub(crate) const PRESET_AURORA: usize = 824;
 pub(crate) const TOGGLE: usize = 825;
+pub(crate) const RESET_PRESET: usize = 826;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MenuFlags {
@@ -67,9 +68,11 @@ pub(crate) unsafe fn append(popup: HMENU) {
     let luna05_lbl = t!("Луна 05", "Luna 05", ar: "Luna 05", ja: "Luna 05", pt: "Luna 05", zh: "Luna 05", es: "Luna 05", de: "Luna 05", fr: "Luna 05", tr: "Luna 05", tw: "Luna 05", ko: "Luna 05", uk: "Місяць 05", pl: "Luna 05");
     let aurora_lbl = t!("Сияние", "Aurora", ar: "Aurora", ja: "Aurora", pt: "Aurora", zh: "Aurora", es: "Aurora", de: "Aurora", fr: "Aurora", tr: "Aurora", tw: "極光", ko: "Aurora", uk: "Сяйво", pl: "Aurora");
     let toggle_lbl = t!("Профиль Luna", "Luna profile", ar: "ملف Luna", ja: "Luna プロファイル", pt: "Perfil Luna", zh: "Luna 配置文件", es: "Perfil Luna", de: "Luna-Profil", fr: "Profil Luna", tr: "Luna profili", tw: "Luna 設定檔", ko: "Luna 프로필", uk: "Профіль Luna", pl: "Profil Luna");
+    let reset_lbl = t!("Восстановить эталон", "Restore preset layout", ar: "استعادة التخطيط الافتراضي", ja: "標準レイアウトを復元", pt: "Restaurar layout padrão", zh: "恢复预设布局", es: "Restaurar diseño preestablecido", de: "Standardlayout wiederherstellen", fr: "Restaurer la disposition", tr: "Varsayılan düzeni geri yükle", tw: "還原預設版面", ko: "기본 레이아웃 복원", uk: "Відновити еталон", pl: "Przywróć układ domyślny");
 
     add_toggle_item(sub, EDIT, "\u{E70F}", edit_lbl, flags.actions_enabled, false);
     add_toggle_item(sub, GALLERY, "\u{E710}", gallery_lbl, flags.actions_enabled, false);
+    add_toggle_item(sub, RESET_PRESET, "\u{E72C}", reset_lbl, flags.actions_enabled, false);
     menu::item(sub, PROFILES, "\u{E771}", profiles_lbl, false);
     menu::sep(sub);
     add_toggle_item(sub, PRESET_LUNA05, "\u{E708}", luna05_lbl, flags.actions_enabled, flags.luna05_checked);
@@ -99,6 +102,10 @@ pub(crate) fn handle(h: HWND, id: usize) -> bool {
         }
         GALLERY => {
             if luna::enabled() { super::editor::open_gallery(h); }
+            true
+        }
+        RESET_PRESET => {
+            if luna::enabled() { super::editor::reset_to_preset_layout(h); }
             true
         }
         PROFILES => {
@@ -155,7 +162,7 @@ mod tests {
 
     #[test]
     fn luna_menu_ids_are_disjoint_from_other_desktop_ranges() {
-        for id in [EDIT, GALLERY, PROFILES, PRESET_LUNA05, PRESET_AURORA, TOGGLE] {
+        for id in [EDIT, GALLERY, PROFILES, PRESET_LUNA05, PRESET_AURORA, TOGGLE, RESET_PRESET] {
             assert!((820..=826).contains(&id), "id={id}");
             assert!(id > 69 && id != 90 && id != 91);
             assert!(!(crate::viewmode::FIRST..=crate::viewmode::CHECKS).contains(&id));

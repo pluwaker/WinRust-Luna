@@ -157,7 +157,18 @@ pub(super) unsafe fn close_edit(commit: bool) {
     if commit {
         let trimmed = text.trim();
         let mutated = match entry.target {
-            NoteEditTarget::QuickAdd => !trimmed.is_empty() && STATE.with_borrow_mut(|s| s.add_note(&entry.content_id, trimmed)),
+            NoteEditTarget::QuickAdd => {
+                if !trimmed.is_empty() {
+                    if let Some(rem) = winrust_common::luna::island_state::parse_reminder_phrase(trimmed, super::super::data::weather::now_utc_ms()) {
+                        let mut rems = winrust_common::luna::island_state::load_reminders();
+                        rems.push(rem);
+                        let _ = winrust_common::luna::island_state::save_reminders(&rems);
+                    }
+                    STATE.with_borrow_mut(|s| s.add_note(&entry.content_id, trimmed))
+                } else {
+                    false
+                }
+            }
             NoteEditTarget::Item(item_id) => !trimmed.is_empty() && trimmed != entry.initial_text.trim() && STATE.with_borrow_mut(|s| s.edit_note(&entry.content_id, item_id, trimmed)),
         };
         if mutated {

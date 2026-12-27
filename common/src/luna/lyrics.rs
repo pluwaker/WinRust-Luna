@@ -23,7 +23,7 @@ pub enum LyricsSource {
     LocalThenLrclib,
 }
 
-fn parse_stamp_ms(tag: &str) -> Option<i64> {
+pub(super) fn parse_stamp_ms(tag: &str) -> Option<i64> {
     let (m_s, rest) = tag.split_once(':')?;
     let mins: i64 = m_s.trim().parse().ok()?;
     if mins < 0 { return None; }

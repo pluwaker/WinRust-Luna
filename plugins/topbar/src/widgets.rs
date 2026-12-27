@@ -12,7 +12,7 @@ use std::sync::Mutex;
 mod draw;
 mod net;
 mod parts;
-pub(crate) use net::island_stats;
+pub(crate) use net::{island_stats, stats_snapshot as island_stats_snapshot};
 use net::{NetUnit, Rates, format_rate, net_octets, rates};
 use parts::sample;
 

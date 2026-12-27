@@ -19,12 +19,14 @@ const RIM_ALPHA: u8 = 46; // 18% white hairline
 pub(crate) struct Palette {
     pub bg_argb: u32,
     pub rim_argb: u32,
+    #[allow(dead_code)]
     pub tile_argb: u32,
     pub fg: u32,
     pub muted: u32,
     pub accent: u32,
     pub on_accent: u32,
     pub today: u32,
+    #[allow(dead_code)]
     pub success: u32,
     pub danger: u32,
 }

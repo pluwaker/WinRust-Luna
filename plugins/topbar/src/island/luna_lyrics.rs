@@ -43,6 +43,21 @@ thread_local! {
     static CACHE: RefCell<LyricsCache> = RefCell::new(LyricsCache::default());
 }
 
+/// Returns the currently active synced lyric line text (without word tags), if available.
+pub(super) fn current_line_text(track_key: &str, pos_ms: i64) -> Option<String> {
+    CACHE.with_borrow_mut(|c| {
+        let data = c.get_with(track_key, lyrics::load_bound_lyrics)?;
+        match data {
+            LyricsData::Synced(lines) => {
+                let idx = lyrics::active_line_index(lines, pos_ms)?;
+                let clean = winrust_common::luna::lyrics_karaoke::strip_word_tags(&lines[idx].text);
+                (!clean.trim().is_empty()).then_some(clean)
+            }
+            LyricsData::Plain(_) => None,
+        }
+    })
+}
+
 /// Whether the expanded Luna Dynamic Island is currently showing the inline lyrics pane.
 pub(super) fn is_open() -> bool {
     LYRICS_OPEN.load(Relaxed)

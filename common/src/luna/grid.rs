@@ -56,9 +56,7 @@ impl DraftEditor {
         self.redo_stack.clear();
     }
 
-    fn find_idx(&self, id: &str) -> Option<usize> {
-        self.draft.widgets.iter().position(|w| w.id == id)
-    }
+    fn find_idx(&self, id: &str) -> Option<usize> { self.draft.widgets.iter().position(|w| w.id == id) }
 
     fn overlaps_any(&self, candidate: &WidgetInstance, ignore_a: usize, ignore_b: Option<usize>) -> bool {
         self.draft.widgets.iter().enumerate().any(|(i, other)| {
@@ -129,6 +127,21 @@ impl DraftEditor {
         let nr = w.row as i16 + dr as i16;
         if nc < 0 || nr < 0 || nc > u8::MAX as i16 || nr > u8::MAX as i16 { return MoveOutcome::Blocked; }
         self.move_or_swap(id, w.anchor, nc as u8, nr as u8)
+    }
+
+    pub fn move_free(&mut self, id: &str, x_dip: i32, y_dip: i32) -> MoveOutcome {
+        if !(-16384..=16384).contains(&x_dip) || !(-16384..=16384).contains(&y_dip) { return MoveOutcome::Blocked; }
+        let Some(idx) = self.find_idx(id) else { return MoveOutcome::Blocked; };
+        if self.draft.widgets[idx].pos_x_dip == Some(x_dip) && self.draft.widgets[idx].pos_y_dip == Some(y_dip) { return MoveOutcome::Moved; }
+        self.push_undo();
+        super::grid_ops::apply_move_free(&mut self.draft.widgets, &self.draft.stacks, id, x_dip, y_dip);
+        MoveOutcome::Moved
+    }
+
+    pub fn nudge_free(&mut self, id: &str, dx_dip: i32, dy_dip: i32, mon_w_dip: i32, mon_h_dip: i32) -> MoveOutcome {
+        let Some(idx) = self.find_idx(id) else { return MoveOutcome::Blocked; };
+        let (nx, ny) = super::grid_ops::clamp_nudge_free(&self.draft.widgets[idx], dx_dip, dy_dip, mon_w_dip, mon_h_dip);
+        self.move_free(id, nx, ny)
     }
 
     pub fn resize(&mut self, id: &str, w: u8, h: u8) -> Result<(), PlaceError> {
@@ -229,35 +242,23 @@ impl DraftEditor {
     }
 
     pub fn stack_widgets(&mut self, drag_id: &str, target_id: &str) -> Result<String, PlaceError> {
-        let mut probe = self.draft.clone();
-        let id = stacks::stack_widgets(&mut probe, drag_id, target_id)?;
-        self.push_undo();
-        self.draft = probe;
-        Ok(id)
+        let mut probe = self.draft.clone(); let id = stacks::stack_widgets(&mut probe, drag_id, target_id)?;
+        self.push_undo(); self.draft = probe; Ok(id)
     }
 
     pub fn stack_select(&mut self, stack_id: &str, sel: StackSelect<'_>) -> Result<String, PlaceError> {
-        let mut probe = self.draft.clone();
-        let active = stacks::stack_select(&mut probe, stack_id, sel)?;
-        self.push_undo();
-        self.draft = probe;
-        Ok(active)
+        let mut probe = self.draft.clone(); let active = stacks::stack_select(&mut probe, stack_id, sel)?;
+        self.push_undo(); self.draft = probe; Ok(active)
     }
 
     pub fn stack_reorder(&mut self, stack_id: &str, member_id: &str, delta: isize) -> Result<(), PlaceError> {
-        let mut probe = self.draft.clone();
-        stacks::stack_reorder(&mut probe, stack_id, member_id, delta)?;
-        self.push_undo();
-        self.draft = probe;
-        Ok(())
+        let mut probe = self.draft.clone(); stacks::stack_reorder(&mut probe, stack_id, member_id, delta)?;
+        self.push_undo(); self.draft = probe; Ok(())
     }
 
     pub fn stack_extract(&mut self, member_id: &str, target_slot: Option<(Anchor, u8, u8)>) -> Result<(Anchor, u8, u8), PlaceError> {
-        let mut probe = self.draft.clone();
-        let slot = stacks::stack_extract(&mut probe, member_id, target_slot)?;
-        self.push_undo();
-        self.draft = probe;
-        Ok(slot)
+        let mut probe = self.draft.clone(); let slot = stacks::stack_extract(&mut probe, member_id, target_slot)?;
+        self.push_undo(); self.draft = probe; Ok(slot)
     }
 
     pub fn set_photo(&mut self, id: &str, asset_id: &str, crop_x: u8, crop_y: u8, zoom: u16) -> Result<(), PlaceError> {
@@ -275,17 +276,13 @@ impl DraftEditor {
     pub fn undo(&mut self) -> bool {
         let Some((w, s)) = self.undo_stack.pop() else { return false; };
         self.redo_stack.push((self.draft.widgets.clone(), self.draft.stacks.clone()));
-        self.draft.widgets = w;
-        self.draft.stacks = s;
-        true
+        self.draft.widgets = w; self.draft.stacks = s; true
     }
 
     pub fn redo(&mut self) -> bool {
         let Some((w, s)) = self.redo_stack.pop() else { return false; };
         self.undo_stack.push((self.draft.widgets.clone(), self.draft.stacks.clone()));
-        self.draft.widgets = w;
-        self.draft.stacks = s;
-        true
+        self.draft.widgets = w; self.draft.stacks = s; true
     }
 }
 

@@ -9,7 +9,7 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{GetCursorPos, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, KillTimer, LoadCursorW, SetCursor, SetTimer},
     },
 };
-use super::state::{HitAction, HitVisual, STATE, pt_in_rect};
+use super::{host_anim, state::{HitAction, HitVisual, STATE, pt_in_rect}};
 
 pub(super) const ANIM_TIMER_ID: usize = 8;
 const ANIM_INTERVAL_MS: u32 = 16;
@@ -103,7 +103,12 @@ pub(super) unsafe fn on_mouse_move(hwnd: HWND, id: &str, lx: i32, ly: i32) -> bo
         sync_hover_len(wi, n);
         let c = wi.hover_idx != new_hover; wi.hover_idx = new_hover; c
     });
-    if changed { ensure_anim_timer(hwnd, id); }
+    if changed {
+        ensure_anim_timer(hwnd, id);
+        host_anim::on_hover(hwnd, id, new_hover.is_some());
+    } else if need_track {
+        host_anim::on_hover(hwnd, id, true);
+    }
     changed || need_track
 }
 
@@ -117,6 +122,8 @@ pub(super) unsafe fn on_mouse_leave(hwnd: HWND, id: &str) -> bool {
         wi.hover_idx = None; wi.pressed_idx = None; (w_in, c)
     });
     if changed { ensure_anim_timer(hwnd, id); }
+    host_anim::on_hover(hwnd, id, false);
+    host_anim::on_press(hwnd, id, false);
     changed || was_in
 }
 
@@ -133,12 +140,14 @@ pub(super) unsafe fn on_lbutton_down(hwnd: HWND, id: &str, lx: i32, ly: i32) -> 
         }
     });
     SetCapture(hwnd);
+    host_anim::on_press(hwnd, id, true);
     if act == HitAction::MediaSeek { if let Some(pm) = seek_override(id) { luna::broadcast_cmd_lp(CMD_MEDIA_SEEK, pm as isize); } }
     true
 }
 
-pub(super) unsafe fn on_lbutton_up(id: &str, lx: i32, ly: i32) -> (Option<HitAction>, bool) {
+pub(super) unsafe fn on_lbutton_up(hwnd: HWND, id: &str, lx: i32, ly: i32) -> (Option<HitAction>, bool) {
     let _ = ReleaseCapture();
+    host_anim::on_press(hwnd, id, false);
     let (pressed, seek_pm) = INTERACTION.with_borrow_mut(|m| {
         let Some(wi) = m.get_mut(id) else { return (None, None); };
         let p = wi.pressed_idx.take();
@@ -176,8 +185,11 @@ pub(super) unsafe fn on_anim_tick(hwnd: HWND, id: &str) -> bool {
         if !moving { wi.anim_running = false; }
         (changed, !moving)
     });
-    if done { KillTimer(hwnd, ANIM_TIMER_ID); }
-    dirty
+    let spring_dirty = host_anim::tick(hwnd, id);
+    if done && !spring_dirty {
+        // `host_anim::tick` manages KillTimer when springs & karaoke are both idle.
+    }
+    dirty || spring_dirty
 }
 
 pub(super) unsafe fn on_set_cursor(hwnd: HWND, id: &str, edit_mode: bool) -> bool {
@@ -195,5 +207,6 @@ pub(super) unsafe fn on_set_cursor(hwnd: HWND, id: &str, edit_mode: bool) -> boo
 }
 
 pub(super) unsafe fn remove_widget(hwnd: HWND, id: &str) {
+    host_anim::remove_widget(id);
     if INTERACTION.with_borrow_mut(|m| m.remove(id).is_some_and(|w| w.anim_running)) { KillTimer(hwnd, ANIM_TIMER_ID); }
 }

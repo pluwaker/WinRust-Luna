@@ -1,10 +1,10 @@
 //! Transparent layered overlay (`RxLunaDragGuide`) for drag previews and click-to-place mode (A05, A06).
 #![allow(unsafe_op_in_unsafe_fn)]
 use std::{cell::RefCell, ptr, sync::atomic::{AtomicBool, Ordering::Relaxed}};
-use winrust_common::luna::{Anchor, tokens};
+use winrust_common::luna::{Anchor, free_layout::SnapGuide, layout::dip_to_px, tokens};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
-    Graphics::GdiPlus::{GdipCreatePen1, GdipDeletePen, GdipDrawLine, UnitPixel},
+    Graphics::GdiPlus::{GdipCreatePen1, GdipDeletePen, GdipDrawLine, LineCapRound, GdipSetPenStartCap, GdipSetPenEndCap, UnitPixel},
     System::LibraryLoader::GetModuleHandleW,
     UI::{
         Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE},
@@ -16,6 +16,7 @@ use super::{session, ui_util};
 
 const CLASS_NAME: &str = "RxLunaDragGuide";
 const STACK_TIMER_ID: usize = 0x57AC;
+const GUIDE_CYAN_RGB: u32 = 0x64D2FF;
 
 #[derive(Clone)]
 pub(super) struct PlaceSlot {
@@ -27,7 +28,7 @@ pub(super) struct PlaceSlot {
 }
 
 enum GuideMode {
-    Drag { origin: RECT, preview: Option<(RECT, bool)>, stack_label: Option<String> },
+    Drag { origin: RECT, preview: Option<(RECT, bool)>, guides: Vec<SnapGuide>, stack_label: Option<String> },
     Place { widget_id: String, origin: RECT, slots: Vec<PlaceSlot>, hover: Option<usize> },
 }
 
@@ -56,6 +57,48 @@ unsafe fn draw_forbidden_x(g: *mut windows_sys::Win32::Graphics::GdiPlus::GpGrap
     }
 }
 
+unsafe fn draw_line_gp(g: *mut windows_sys::Win32::Graphics::GdiPlus::GpGraphics, x1: f32, y1: f32, x2: f32, y2: f32, col: u32, w: f32) {
+    let mut pen: *mut windows_sys::Win32::Graphics::GdiPlus::GpPen = ptr::null_mut();
+    if GdipCreatePen1(col, w, UnitPixel, &mut pen) == 0 && !pen.is_null() {
+        GdipSetPenStartCap(pen, LineCapRound);
+        GdipSetPenEndCap(pen, LineCapRound);
+        GdipDrawLine(g, pen, x1, y1, x2, y2);
+        GdipDeletePen(pen);
+    }
+}
+
+/// Renders crisp luminous alignment guide lines (edges, centers, 16-DIP spacing) in surface pixels.
+pub(crate) unsafe fn draw_snap_guides(
+    g: *mut windows_sys::Win32::Graphics::GdiPlus::GpGraphics,
+    guides: &[SnapGuide],
+    dpi: u32,
+) {
+    let glow_w = dip_to_px(5, dpi).max(4) as f32;
+    let mid_w = dip_to_px(2, dpi).max(2) as f32;
+    let core_w = dip_to_px(1, dpi).max(1) as f32;
+    let tick = dip_to_px(4, dpi).max(3) as f32;
+    for gd in guides {
+        let (x1, y1, x2, y2) = if gd.vertical {
+            let x = dip_to_px(gd.coord_dip, dpi) as f32;
+            (x, dip_to_px(gd.start_dip, dpi) as f32, x, dip_to_px(gd.end_dip, dpi) as f32)
+        } else {
+            let y = dip_to_px(gd.coord_dip, dpi) as f32;
+            (dip_to_px(gd.start_dip, dpi) as f32, y, dip_to_px(gd.end_dip, dpi) as f32, y)
+        };
+        draw_line_gp(g, x1, y1, x2, y2, tokens::argb(GUIDE_CYAN_RGB, 62), glow_w);
+        draw_line_gp(g, x1, y1, x2, y2, tokens::argb(GUIDE_CYAN_RGB, 195), mid_w);
+        draw_line_gp(g, x1, y1, x2, y2, tokens::argb(0xFFFFFF, 245), core_w);
+        // Subtle end ticks make spacing & alignment anchors unmistakable.
+        if gd.vertical {
+            draw_line_gp(g, x1 - tick, y1, x1 + tick, y1, tokens::argb(GUIDE_CYAN_RGB, 230), core_w);
+            draw_line_gp(g, x2 - tick, y2, x2 + tick, y2, tokens::argb(GUIDE_CYAN_RGB, 230), core_w);
+        } else {
+            draw_line_gp(g, x1, y1 - tick, x1, y1 + tick, tokens::argb(GUIDE_CYAN_RGB, 230), core_w);
+            draw_line_gp(g, x2, y2 - tick, x2, y2 + tick, tokens::argb(GUIDE_CYAN_RGB, 230), core_w);
+        }
+    }
+}
+
 unsafe fn paint(st: &GuideState) {
     let (w, h) = ((st.mon[2] - st.mon[0]).max(1), (st.mon[3] - st.mon[1]).max(1));
     let rad = ui_util::sc(tokens::WIDGET_RADIUS, st.dpi) as f32;
@@ -64,13 +107,14 @@ unsafe fn paint(st: &GuideState) {
     let red = tokens::TODAY;
     ui_util::with_layered_surface(st.hwnd, w, h, |g, _| {
         match &st.mode {
-            GuideMode::Drag { origin, preview, stack_label } => {
+            GuideMode::Drag { origin, preview, guides, stack_label } => {
+                if !guides.is_empty() { draw_snap_guides(g, guides, st.dpi); }
                 let o = local_rect(*origin, st.mon);
-                ui_util::fill_round_rect(g, o.left as f32, o.top as f32, (o.right - o.left) as f32, (o.bottom - o.top) as f32, rad, tokens::argb(0xFFFFFF, 76), tokens::argb(0xFFFFFF, 120), 1.5);
+                ui_util::fill_round_rect(g, o.left as f32, o.top as f32, (o.right - o.left) as f32, (o.bottom - o.top) as f32, rad, tokens::argb(0xFFFFFF, 46), tokens::argb(0xFFFFFF, 96), 1.5);
                 if let Some((pr, valid)) = preview {
                     let lr = local_rect(*pr, st.mon);
                     let (fill, rim) = if stack_label.is_some() { (tokens::argb(accent, 64), tokens::argb(accent, 255)) }
-                        else if *valid { (tokens::argb(accent, 42), tokens::argb(accent, 235)) }
+                        else if *valid { (tokens::argb(GUIDE_CYAN_RGB, 34), tokens::argb(GUIDE_CYAN_RGB, 235)) }
                         else { (tokens::argb(red, 48), tokens::argb(red, 235)) };
                     ui_util::fill_round_rect(g, lr.left as f32, lr.top as f32, (lr.right - lr.left) as f32, (lr.bottom - lr.top) as f32, rad, fill, rim, stroke);
                     if !*valid && stack_label.is_none() { draw_forbidden_x(g, lr, tokens::argb(red, 235), stroke); }
@@ -171,19 +215,21 @@ unsafe extern "system" fn guide_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn show_drag(
     owner: HWND,
     mon: [i32; 4],
     dpi: u32,
     origin: RECT,
     preview: Option<(RECT, bool)>,
+    guides: Vec<SnapGuide>,
     stack_label: Option<String>,
     arm_stack_timer: bool,
 ) {
     unsafe {
         let hwnd = ensure_window(owner, mon, false);
         if hwnd.is_null() { return; }
-        let st = GuideState { hwnd, mon, dpi, interactive: false, mode: GuideMode::Drag { origin, preview, stack_label } };
+        let st = GuideState { hwnd, mon, dpi, interactive: false, mode: GuideMode::Drag { origin, preview, guides, stack_label } };
         paint(&st);
         if arm_stack_timer {
             SetTimer(hwnd, STACK_TIMER_ID, super::session_math::STACK_HOLD_MS as u32 + 10, None);

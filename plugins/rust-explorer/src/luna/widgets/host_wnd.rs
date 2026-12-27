@@ -144,7 +144,7 @@ unsafe extern "system" fn widget_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     if host_input::on_lbutton_down(h, &id, lx, ly) { paint_widget(&id); }
                 }
                 WM_LBUTTONUP => {
-                    let (act, repaint) = host_input::on_lbutton_up(&id, lx, ly);
+                    let (act, repaint) = host_input::on_lbutton_up(h, &id, lx, ly);
                     if let Some(a) = act { handle_hit(h, &id, a); }
                     else if repaint { paint_widget(&id); }
                 }

@@ -304,7 +304,7 @@ mod tests {
 
         let d = std::env::temp_dir().join(format!("winrust-settings-luna-dock-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        let init = media_prefs::MediaPrefs { pinned_app_id: "Spotify".into(), trace_enabled: true, top_gap_dip: 12, dock_magnify: true, dock_magnify_pct: 125, dock_gap_dip: 14 };
+        let init = media_prefs::MediaPrefs { pinned_app_id: "Spotify".into(), trace_enabled: true, top_gap_dip: 12, dock_magnify: true, dock_magnify_pct: 125, dock_gap_dip: 14, ..media_prefs::MediaPrefs::default() };
         media_prefs::save_media_prefs_in(&d, &init).unwrap();
         update_dock_prefs_in(&d, Op::LunaDockMagnify).unwrap();
         update_dock_prefs_in(&d, Op::LunaDockMagnifyPct).unwrap();
