@@ -6,9 +6,8 @@ pub(crate) fn bar_dir() -> PathBuf {
     program_files().join("topbar")
 }
 
-/// The View Bar Spotify widget lives in the signed-in user's profile, so its settings.ini is writable even though the installer
-/// runs elevated. Everything in that profile is done `launch::as_user`. None when nobody is signed in.
-pub(crate) fn vbs_exe() -> Option<PathBuf> {
+/// Legacy path where View Bar Spotify lived in the signed-in user's profile; used only for cleanup.
+fn vbs_exe() -> Option<PathBuf> {
     user_local_appdata().map(|d| d.join(r"WinRust\spotify-widget\view-bar-spotify.exe"))
 }
 
@@ -76,30 +75,31 @@ fn lyrics_install(payload: &Path) {
     }
 }
 
-/// View Bar Spotify, its mod file and the `viewbar` command, all in the signed-in user's profile.
-fn widget_install(src: &Path) {
-    let (Some(exe), Some(la), Some(ra)) = (vbs_exe(), user_local_appdata(), user_roaming_appdata()) else { return };
+/// Removes any previously installed View Bar Spotify widget, its mod file, and the `viewbar` command from the signed-in user's profile.
+fn widget_cleanup() {
     let _ = run("taskkill", &["/f", "/im", "view-bar-spotify.exe"]);
-    let placed = winrust_common::launch::as_user(|| {
-        let _ = fs::create_dir_all(exe.parent().unwrap());
-        let mods = ra.join(r"WinRust\mods");
-        let _ = fs::create_dir_all(&mods);
-        let _ = fs::write(mods.join("view-bar-spotify.txt"), include_str!("../../mods/view-bar-spotify.txt"));
-        let wa = la.join(r"Microsoft\WindowsApps");
-        let _ = fs::create_dir_all(&wa);
-        let _ = fs::write(wa.join("viewbar.cmd"), format!("@echo off\r\nrem View Bar Spotify\r\nset \"how=\"\r\nif /i \"%~1\"==\"off\" set \"how=--close\"\r\nstart \"\" \"{}\" %how%\r\n", exe.display()));
-        put(src, &exe)
-    });
-    soft("view-bar-spotify", placed.unwrap_or(Ok(())));
-    let _ = winrust_common::launch::program(&exe.to_string_lossy());
+    if let (Some(exe), Some(la), Some(ra)) = (vbs_exe(), user_local_appdata(), user_roaming_appdata()) {
+        winrust_common::launch::as_user(|| {
+            let dir = exe.parent().unwrap();
+            if super::owned::plain_dir(dir) == Ok(true) {
+                let mut files = crate::update::target_files(&exe);
+                if !files.is_empty() {
+                    files.extend(["settings.ini", "settings.ini.novo", "errors.log"].map(|n| dir.join(n)).into_iter().filter(|p| p.is_file()));
+                }
+                let _ = super::owned::remove(dir, &files);
+            }
+            let _ = fs::remove_file(ra.join(r"WinRust\mods\view-bar-spotify.txt"));
+            let _ = fs::remove_file(la.join(r"Microsoft\WindowsApps\viewbar.cmd"));
+        });
+    }
 }
 
 pub(crate) fn bar_install() -> Result<(), String> {
-    with_payload(&["topbar.exe", "rs-du.exe", "reshell.exe", "oxid-settings.exe", "view-bar-spotify.exe", "rusty-lyrics.exe"], |d| {
+    with_payload(&["topbar.exe", "rs-du.exe", "reshell.exe", "oxid-settings.exe", "rusty-lyrics.exe"], |d| {
         fs::create_dir_all(bar_dir()).map_err(|e| e.to_string())?;
         let _ = run("taskkill", &["/f", "/im", "oxid-settings.exe"]);
         put(&d.join("oxid-settings.exe"), &bar_dir().join("oxid-settings.exe"))?;
-        widget_install(&d.join("view-bar-spotify.exe"));
+        widget_cleanup();
         let dst = bar_dir().join("topbar.exe");
         let _ = run("taskkill", &["/f", "/im", "topbar.exe"]);
         put(&d.join("topbar.exe"), &dst)?;
@@ -153,22 +153,10 @@ pub(crate) fn bar_uninstall() -> Result<(), String> {
     winrust_common::calm::wake_all(); // the bar was the one to wake the programs it had slowed
     let _ = run("taskkill", &["/f", "/im", "oxid-settings.exe"]);
     let _ = run("taskkill", &["/f", "/im", "rusty-lyrics.exe"]);
-    let _ = run("taskkill", &["/f", "/im", "view-bar-spotify.exe"]);
-    if let (Some(exe), Some(la), Some(ra)) = (vbs_exe(), user_local_appdata(), user_roaming_appdata()) {
-        winrust_common::launch::as_user(|| {
-            lyrics::remove(&ra.join(r"WinRust\mods"));
-            let dir = exe.parent().unwrap();
-            if super::owned::plain_dir(dir) == Ok(true) {
-                let mut files = crate::update::target_files(&exe);
-                if !files.is_empty() {
-                    files.extend(["settings.ini", "settings.ini.novo", "errors.log"].map(|n| dir.join(n)).into_iter().filter(|p| p.is_file()));
-                }
-                let _ = super::owned::remove(dir, &files);
-            }
-            let _ = fs::remove_file(ra.join(r"WinRust\mods\view-bar-spotify.txt"));
-            let _ = fs::remove_file(la.join(r"Microsoft\WindowsApps\viewbar.cmd"));
-        });
+    if let Some(ra) = user_roaming_appdata() {
+        winrust_common::launch::as_user(|| lyrics::remove(&ra.join(r"WinRust\mods")));
     }
+    widget_cleanup();
     let _ = profile_uninstall();
     // Claude Code must not keep calling an exe that is about to go. The copy runs as the user (their settings.json).
     let exe = bar_dir().join("topbar.exe");

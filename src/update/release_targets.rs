@@ -1,7 +1,6 @@
 use super::*;
 
 /// Where a released file lives once installed (debloat.exe in two places). Names are the ones in payload.txt.
-/// Not view-bar-spotify.exe: it lives in the user's profile (`update_widget`).
 pub(super) fn targets(name: &str) -> Vec<PathBuf> {
     let pf = program_files();
     match name {
@@ -27,11 +26,7 @@ pub(super) fn plugin_files(plugin: &str) -> Vec<(&'static str, PathBuf)> {
     match plugin {
         "rust-search" => vec![("rs.exe", prog_dir().join("rs.exe")), ("rs-launcher.exe", prog_dir().join("rs-launcher.exe"))],
         "rtaskmgr-win32" => vec![("Task manager.exe", tm_dir().join("rtaskmgr-win32.exe")), ("rs-du.exe", tm_dir().join("rs-du.exe")), ("debloat.exe", tm_dir().join("debloat.exe"))],
-        "topbar" => {
-            let mut v = vec![("topbar.exe", bar_dir().join("topbar.exe")), ("reshell.exe", bar_dir().join("reshell.exe")), ("oxid-settings.exe", bar_dir().join("oxid-settings.exe")), ("rusty-lyrics.exe", bar_dir().join("rusty-lyrics.exe")), ("rs-du.exe", tm_dir().join("rs-du.exe"))];
-            v.extend(crate::install::vbs_exe().map(|p| ("view-bar-spotify.exe", p)));
-            v
-        }
+        "topbar" => vec![("topbar.exe", bar_dir().join("topbar.exe")), ("reshell.exe", bar_dir().join("reshell.exe")), ("oxid-settings.exe", bar_dir().join("oxid-settings.exe")), ("rusty-lyrics.exe", bar_dir().join("rusty-lyrics.exe")), ("rs-du.exe", tm_dir().join("rs-du.exe"))],
         "rust-explorer" => vec![("rust-explorer.exe", rx_dir().join("rust-explorer.exe")), ("rs-shell.exe", rx_dir().join("rs-shell.exe"))],
         "rust-explorer-app" => vec![("rust-explorer.exe", files_dir().join(FILES_EXE))],
         "wintools" => vec![("wintools.exe", wt_dir().join("wintools.exe"))],
