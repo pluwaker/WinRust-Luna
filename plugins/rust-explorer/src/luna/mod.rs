@@ -1,12 +1,13 @@
 //! Luna desktop widget host facade: connects `data`, `widgets`, `editor`, `menu`, and IPC commands.
 #![allow(unsafe_op_in_unsafe_fn)]
 use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
-use winrust_common::luna::{self, CMD_EDIT_ENTER, CMD_GALLERY_OPEN, CMD_MEDIA_CHANGED, CMD_RELOAD};
+use winrust_common::luna::{self, CMD_EDIT_ENTER, CMD_GALLERY_OPEN, CMD_MEDIA_CHANGED, CMD_RELOAD, CMD_SCENE_RELOAD};
 use windows_sys::Win32::Foundation::{HWND, POINT};
 
 pub(crate) mod data;
 pub(crate) mod editor;
 pub(crate) mod menu;
+pub(crate) mod scenes;
 pub(crate) mod widgets;
 
 use widgets::EditEvent;
@@ -82,12 +83,14 @@ pub(crate) fn sync(desktop_hwnd: HWND) {
     install_handlers();
     let edit_ov = editor::overlay();
     let profile = editor::draft_profile().unwrap_or_else(luna::load);
+    scenes::sync(desktop_hwnd, &profile.profile_id, profile.enabled);
     widgets::sync(desktop_hwnd, &profile, edit_ov.as_ref());
 }
 
 /// Repositions all Luna desktop widgets after display resolution or DPI changes.
 pub(crate) fn reposition(desktop_hwnd: HWND) {
     if !crate::desk() || desktop_hwnd.is_null() { return; }
+    scenes::reposition(desktop_hwnd);
     widgets::reposition(desktop_hwnd);
     if editor::is_active() {
         editor::topbar::refresh();
@@ -104,6 +107,10 @@ pub(crate) fn on_ipc(desktop_hwnd: HWND, cmd: usize) {
             widgets::reload_weather();
             widgets::refresh_photos();
             sync(desktop_hwnd);
+        }
+        CMD_SCENE_RELOAD => {
+            let p = editor::draft_profile().unwrap_or_else(luna::load);
+            scenes::on_scene_reload(desktop_hwnd, &p.profile_id, p.enabled);
         }
         CMD_EDIT_ENTER => {
             if luna::enabled() {
@@ -125,6 +132,7 @@ pub(crate) fn on_destroy() {
     if !crate::desk() { return; }
     DESKTOP_HWND.store(0, Relaxed);
     editor::on_destroy();
+    scenes::on_destroy();
     widgets::on_destroy();
 }
 

@@ -18,6 +18,11 @@ pub enum WidgetKind {
     Clock,
     AnalogClock,
     RecordPlayer,
+    Cover,
+    Spectrum,
+    Custom,
+    Event,
+    Devices,
 }
 
 impl WidgetKind {
@@ -34,6 +39,11 @@ impl WidgetKind {
             Self::Clock => "clock",
             Self::AnalogClock => "analog_clock",
             Self::RecordPlayer => "record_player",
+            Self::Cover => "cover",
+            Self::Spectrum => "spectrum",
+            Self::Custom => "custom",
+            Self::Event => "event",
+            Self::Devices => "devices",
         }
     }
 
@@ -50,6 +60,11 @@ impl WidgetKind {
             "clock" => Some(Self::Clock),
             "analog_clock" => Some(Self::AnalogClock),
             "record_player" => Some(Self::RecordPlayer),
+            "cover" => Some(Self::Cover),
+            "spectrum" => Some(Self::Spectrum),
+            "custom" => Some(Self::Custom),
+            "event" => Some(Self::Event),
+            "devices" => Some(Self::Devices),
             _ => None,
         }
     }
@@ -67,6 +82,11 @@ impl WidgetKind {
             Self::Clock => &[(1, 1), (2, 1)],
             Self::AnalogClock => &[(1, 1), (2, 2)],
             Self::RecordPlayer => &[(2, 2)],
+            Self::Cover => &[(1, 1), (2, 2)],
+            Self::Spectrum => &[(1, 1), (2, 1), (2, 2)],
+            Self::Custom => &[(1, 1), (2, 1), (2, 2)],
+            Self::Event => &[(1, 1), (2, 1)],
+            Self::Devices => &[(1, 1), (2, 1)],
         }
     }
 }

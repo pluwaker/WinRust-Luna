@@ -1,7 +1,7 @@
 //! Multi-window `HWND_BOTTOM` host lifecycle, dirty-only tick dispatch, and public API for `editor-ux-m3`.
 #![allow(unsafe_op_in_unsafe_fn)]
 use std::{cell::RefCell, collections::{HashMap, HashSet}, ptr};
-use winrust_common::luna::{Profile, WidgetInstance, WidgetKind, grid::EditOverlay, layout, lyrics, presets};
+use winrust_common::luna::{Profile, WidgetInstance, WidgetKind, grid::EditOverlay, layout, lyrics, presets, stacks};
 use windows_sys::Win32::{Foundation::{HWND, SYSTEMTIME}, System::{LibraryLoader::GetModuleHandleW, SystemInformation::GetLocalTime}, UI::WindowsAndMessaging::*};
 use super::{
     super::data::{calendar, media::{self, LyricsStatus}, media_cover, photo_cache, sysmon, weather},
@@ -26,7 +26,7 @@ pub(crate) enum EditEvent {
 }
 pub(crate) type EditHandler = fn(EditEvent);
 
-pub(super) struct WidgetWin { pub hwnd: HWND, pub inst: WidgetInstance, pub rect: [i32; 4], pub dpi: u32 }
+pub(super) struct WidgetWin { pub hwnd: HWND, pub inst: WidgetInstance, pub rect: [i32; 4], pub dpi: u32, pub stack_meta: Option<(String, usize, usize)> }
 
 pub(super) struct HostState {
     pub desktop_hwnd: HWND, pub profile: Option<Profile>, pub edit: Option<EditOverlay>,
@@ -84,14 +84,14 @@ pub(super) unsafe fn on_tick() {
     }
     let fired = STATE.with_borrow_mut(|s| s.check_due_timers(weather::now_utc_ms()));
     if let Some(cb) = HOST.with_borrow(|h| h.timer_done) { for (id, run_id) in &fired { cb(id, *run_id); } }
-    if sysmon::tick(false) { repaint_where(|w| w.kind == WidgetKind::CpuMemory); }
+    if sysmon::tick(false) { repaint_where(|w| matches!(w.kind, WidgetKind::CpuMemory | WidgetKind::Custom)); }
     for key in photo_cache::poll_ready() { repaint_where(|w| w.kind == WidgetKind::Photo && w.asset_id == key.asset_id); }
     if weather::poll_and_refresh(false) { repaint_where(|w| w.kind == WidgetKind::Forecast); }
 
     if media::poll_async() {
-        repaint_where(|w| matches!(w.kind, WidgetKind::Lyrics | WidgetKind::NowPlaying | WidgetKind::RecordPlayer));
+        repaint_where(|w| matches!(w.kind, WidgetKind::Lyrics | WidgetKind::NowPlaying | WidgetKind::RecordPlayer | WidgetKind::Cover | WidgetKind::Custom));
     } else if let Some(snap) = media::snapshot().filter(|m| m.playing) {
-        repaint_where(|w| matches!(w.kind, WidgetKind::NowPlaying | WidgetKind::RecordPlayer));
+        repaint_where(|w| matches!(w.kind, WidgetKind::NowPlaying | WidgetKind::RecordPlayer | WidgetKind::Cover));
         if let LyricsStatus::Found { data: lyrics::LyricsData::Synced(lines), .. } = media::lyrics_status() {
             let idx = lyrics::active_line_index(&lines, media::current_pos_ms());
             if HOST.with_borrow_mut(|h| { let c = h.last_lyric_idx != idx; h.last_lyric_idx = idx; c }) {
@@ -107,8 +107,9 @@ pub(super) unsafe fn on_tick() {
     let key = (st.0, st.1, st.2, tm.wHour, tm.wMinute);
     let min_changed = HOST.with_borrow_mut(|h| { let c = h.last_minute != Some(key); if c { h.last_minute = Some(key); } c });
     if min_changed || STATE.with_borrow_mut(|s| s.sync_today()) {
-        repaint_where(|w| matches!(w.kind, WidgetKind::Clock | WidgetKind::AnalogClock | WidgetKind::Month));
+        repaint_where(|w| matches!(w.kind, WidgetKind::Clock | WidgetKind::AnalogClock | WidgetKind::Month | WidgetKind::Custom | WidgetKind::Event | WidgetKind::Devices));
     }
+    repaint_where(|w| w.kind == WidgetKind::Spectrum);
     let running: Vec<String> = STATE.with_borrow(|s| s.timers.iter().filter(|(_, t)| t.running).map(|(k, _)| k.clone()).collect());
     if !running.is_empty() || !fired.is_empty() {
         repaint_where(|w| w.kind == WidgetKind::Timer && (running.contains(&w.content_id) || fired.iter().any(|(fid, _)| fid == &w.content_id)));
@@ -121,7 +122,7 @@ pub(super) unsafe fn repaint_where(pred: impl Fn(&WidgetInstance) -> bool) {
 }
 
 pub(super) unsafe fn repaint_media_widgets() {
-    repaint_where(|w| matches!(w.kind, WidgetKind::Lyrics | WidgetKind::NowPlaying | WidgetKind::RecordPlayer));
+    repaint_where(|w| matches!(w.kind, WidgetKind::Lyrics | WidgetKind::NowPlaying | WidgetKind::RecordPlayer | WidgetKind::Cover));
 }
 
 pub(crate) fn sync(desktop_hwnd: HWND, profile: &Profile, edit: Option<&EditOverlay>) {
@@ -133,8 +134,11 @@ pub(crate) fn sync(desktop_hwnd: HWND, profile: &Profile, edit: Option<&EditOver
     let page = edit.map(|e| e.active_page).unwrap_or_else(|| STATE.with_borrow(|s| s.active_page));
     STATE.with_borrow_mut(|s| { s.compact = compact; s.active_page = page; });
     let projected = if compact { presets::compact_layout(&profile.widgets, page) } else { profile.widgets.clone() };
-    let visible: Vec<WidgetInstance> = projected.into_iter().filter(|w| w.visible).collect();
-    let cpu_count = visible.iter().filter(|w| w.kind == WidgetKind::CpuMemory).count();
+    let visible: Vec<WidgetInstance> = projected
+        .into_iter()
+        .filter(|w| w.visible && stacks::is_widget_active_in_stack(&profile.stacks, &w.id))
+        .collect();
+    let cpu_count = visible.iter().filter(|w| matches!(w.kind, WidgetKind::CpuMemory | WidgetKind::Custom)).count();
     sysmon::set_visible_count(cpu_count);
     if cpu_count > 0 { sysmon::tick(true); }
 
@@ -159,9 +163,11 @@ pub(crate) fn sync(desktop_hwnd: HWND, profile: &Profile, edit: Option<&EditOver
         for inst in visible {
             let r = layout::widget_rect_px(mon, dpi, &inst);
             let (rw, rh) = ((r[2] - r[0]).max(1), (r[3] - r[1]).max(1));
+            let s_meta = super::host_stack::stack_meta_for(&profile.stacks, &inst.id);
             let existing = HOST.with_borrow_mut(|h| {
                 let win = h.wins.get_mut(&inst.id)?;
-                let (repaint, move_pos) = host_counters::widget_is_dirty(&win.inst, &inst, win.rect, r, win.dpi, dpi, prev_edit.as_ref(), edit);
+                let (mut repaint, move_pos) = host_counters::widget_is_dirty(&win.inst, &inst, win.rect, r, win.dpi, dpi, prev_edit.as_ref(), edit);
+                if win.stack_meta != s_meta { repaint = true; win.stack_meta = s_meta.clone(); }
                 win.inst = inst.clone(); win.rect = r; win.dpi = dpi; Some((win.hwnd, repaint, move_pos))
             });
             if let Some((hwnd, repaint, move_pos)) = existing {
@@ -176,7 +182,7 @@ pub(crate) fn sync(desktop_hwnd: HWND, profile: &Profile, edit: Option<&EditOver
                 let hwnd = CreateWindowExW(ex, crate::w(CLASS_NAME).as_ptr(), ptr::null(), WS_POPUP, r[0], r[1], rw, rh, desktop_hwnd, ptr::null_mut(), GetModuleHandleW(ptr::null()), ptr::null());
                 if !hwnd.is_null() {
                     host_counters::record_created(&inst.id);
-                    HOST.with_borrow_mut(|h| { h.wins.insert(inst.id.clone(), WidgetWin { hwnd, inst: inst.clone(), rect: r, dpi }); });
+                    HOST.with_borrow_mut(|h| { h.wins.insert(inst.id.clone(), WidgetWin { hwnd, inst: inst.clone(), rect: r, dpi, stack_meta: s_meta }); });
                     if !covered { SetWindowPos(hwnd, HWND_BOTTOM, r[0], r[1], rw, rh, SWP_NOACTIVATE | SWP_SHOWWINDOW); lower_above_desktop(hwnd); }
                     dirty_ids.push(inst.id);
                 }
@@ -202,7 +208,7 @@ pub(crate) fn on_destroy() {
     sysmon::set_visible_count(0);
     let wins: Vec<WidgetWin> = HOST.with_borrow_mut(|h| h.wins.drain().map(|(_, v)| v).collect());
     unsafe { for w in wins { host_counters::record_destroyed(&w.inst.id); if !w.hwnd.is_null() && IsWindow(w.hwnd) != 0 { KillTimer(w.hwnd, HOST_TIMER_ID); DestroyWindow(w.hwnd); } } }
-    STATE.with_borrow_mut(|s| { s.flush_due_notes(None); s.hits.clear(); s.note_input_rects.clear(); s.note_row_rects.clear(); });
+    STATE.with_borrow_mut(|s| { s.flush_due_notes(None); s.hits.clear(); s.note_input_rects.clear(); s.note_row_rects.clear(); s.stack_rects.clear(); });
 }
 
 pub(crate) fn set_edit_handler(handler: Option<EditHandler>) { HOST.with_borrow_mut(|h| h.edit_handler = handler); }
@@ -215,7 +221,7 @@ pub(crate) fn set_weather_setup_handler(handler: Option<fn(HWND)>) { HOST.with_b
 pub(crate) fn reload_media() {
     let _ = media::reload();
     HOST.with_borrow_mut(|h| h.last_lyric_idx = None);
-    unsafe { repaint_where(|w| matches!(w.kind, WidgetKind::Lyrics | WidgetKind::NowPlaying | WidgetKind::RecordPlayer)); }
+    unsafe { repaint_where(|w| matches!(w.kind, WidgetKind::Lyrics | WidgetKind::NowPlaying | WidgetKind::RecordPlayer | WidgetKind::Cover)); }
 }
 #[allow(dead_code)] pub(crate) fn widget_rect_for(id: &str) -> Option<[i32; 4]> { HOST.with_borrow(|h| h.wins.get(id).map(|w| w.rect)) }
 #[allow(dead_code)]

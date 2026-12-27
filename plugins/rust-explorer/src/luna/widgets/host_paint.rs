@@ -1,7 +1,7 @@
 //! Per-widget layered painting and normal-mode `HitAction` dispatch.
 #![allow(unsafe_op_in_unsafe_fn)]
 use winrust_common::{
-    luna::{self, CMD_MEDIA_NEXT, CMD_MEDIA_OPEN_SOURCE, CMD_MEDIA_PLAY_PAUSE, CMD_MEDIA_PREV, CMD_MEDIA_SEEK, WidgetKind, lyrics::{self, LyricsData, LyricsSource}, tokens},
+    luna::{self, CMD_MEDIA_NEXT, CMD_MEDIA_OPEN_SOURCE, CMD_MEDIA_PLAY_PAUSE, CMD_MEDIA_PREV, CMD_MEDIA_SEEK, StackSelect, WidgetKind, builder::LayerAction, lyrics::{self, LyricsData, LyricsSource}, stacks, tokens},
     t,
 };
 use windows_sys::Win32::{
@@ -16,8 +16,8 @@ use super::{
     host_counters,
     host_input,
     host_notes::{self, NoteEditTarget},
-    host_tip, render_a, render_b, render_lyrics, render_media, render_notes, render_weather,
-    state::{HitAction, HitRegion, STATE},
+    host_tip, render_a, render_b, render_lyrics, render_m5, render_media, render_notes, render_weather,
+    state::{HitAction, HitRegion, STATE, format_remaining_ceil},
     surface::{Canvas, Palette},
 };
 
@@ -33,9 +33,10 @@ pub(super) unsafe fn paint_widget(id: &str) {
     let ctx = HOST.with_borrow(|h| {
         let win = h.wins.get(id)?;
         let prof = h.profile.as_ref()?;
-        Some((win.hwnd, win.inst.clone(), win.rect, win.dpi, prof.profile_id.clone(), h.edit.clone(), h.hidden_for_fs))
+        let grp = stacks::stack_of(&prof.stacks, id).cloned();
+        Some((win.hwnd, win.inst.clone(), win.rect, win.dpi, prof.profile_id.clone(), h.edit.clone(), h.hidden_for_fs, grp))
     });
-    let Some((hwnd, inst, r, dpi, profile_id, edit, hidden)) = ctx else { return; };
+    let Some((hwnd, inst, r, dpi, profile_id, edit, hidden, stack_grp)) = ctx else { return; };
     if hidden || hwnd.is_null() || IsWindow(hwnd) == 0 { return; }
     let (w, h_px) = ((r[2] - r[0]).max(1), (r[3] - r[1]).max(1));
     let Some(c) = Canvas::new(w, h_px, dpi) else { return; };
@@ -112,8 +113,30 @@ pub(super) unsafe fn paint_widget(id: &str) {
             let scroll = STATE.with_borrow(|s| s.lyrics_offset(id, std::time::Instant::now()));
             hits = render_lyrics::render_lyrics(&c, &pal, &inst, snap.as_ref(), media::current_pos_ms(), &status, source, scroll, cover.as_ref(), hov, vis);
         }
+        WidgetKind::Cover => {
+            media::ensure_loaded();
+            let snap = media::snapshot();
+            let sz = w.max(h_px).max(64) as u32;
+            let cover = media::current_cover(sz, sz);
+            hits = render_m5::render_cover(&c, &pal, &inst, snap.as_ref(), cover.as_ref());
+        }
+        WidgetKind::Spectrum => render_m5::render_spectrum(&c, &pal, &inst),
+        WidgetKind::Custom => {
+            media::ensure_loaded();
+            let snap = media::snapshot();
+            let sys = sysmon::snapshot();
+            let timer_rem = STATE.with_borrow_mut(|s| {
+                let rem = s.timer_mut("timer-main").effective_remaining_ms(weather::now_utc_ms());
+                format_remaining_ceil(rem)
+            });
+            let temp = weather::snapshot().1.map(|w| w.temp_c as f64);
+            hits = render_m5::render_custom(&c, &pal, &inst, snap.as_ref(), &sys, &timer_rem, temp);
+        }
+        WidgetKind::Event => render_m5::render_event(&c, &pal, &inst),
+        WidgetKind::Devices => render_m5::render_devices(&c, &pal, &inst),
     }
 
+    let stack_rect = stack_grp.as_ref().and_then(|g| super::host_stack::draw_stack_indicator(&c, &pal, g, &mut hits));
     if let Some(ov) = edit.as_ref() {
         let sel = ov.selected_id.as_deref() == Some(id);
         c.draw_edit_overlay(&pal, sel, sel && ov.forbidden);
@@ -122,6 +145,7 @@ pub(super) unsafe fn paint_widget(id: &str) {
     host_counters::record_painted(id);
     STATE.with_borrow_mut(|s| {
         s.hits.insert(id.to_string(), hits);
+        if let Some(sr) = stack_rect { s.stack_rects.insert(id.to_string(), sr); } else { s.stack_rects.remove(id); }
         if let Some(ir) = note_input { s.note_input_rects.insert(id.to_string(), ir); }
         if inst.kind == WidgetKind::Notes { s.note_row_rects.insert(id.to_string(), note_rows); }
     });
@@ -197,10 +221,28 @@ pub(super) unsafe fn handle_hit(hwnd: HWND, id: &str, action: HitAction) {
             let snapshot = HOST.with_borrow(|h| h.profile.clone().map(|p| (h.desktop_hwnd, p, h.edit.clone())));
             if let Some((desk, prof, ed)) = snapshot { sync(desk, &prof, ed.as_ref()); }
         }
+        HitAction::StackStep(delta) => { super::host_stack::apply_stack_select(id, StackSelect::Step(delta)); }
+        HitAction::StackSelect(member) => { super::host_stack::apply_stack_select(id, StackSelect::Active(&member)); }
+        HitAction::CustomAction(act) => match act {
+            LayerAction::None => {}
+            LayerAction::MediaPlayPause => luna::broadcast_cmd(CMD_MEDIA_PLAY_PAUSE),
+            LayerAction::MediaNext => luna::broadcast_cmd(CMD_MEDIA_NEXT),
+            LayerAction::MediaPrev => luna::broadcast_cmd(CMD_MEDIA_PREV),
+            LayerAction::TimerToggle => { STATE.with_borrow_mut(|s| s.timer_toggle("timer-main")); paint_widget(id); }
+            LayerAction::OpenCalendar => {
+                let op = crate::w("open");
+                let target = crate::w("timedate.cpl");
+                windows_sys::Win32::UI::Shell::ShellExecuteW(hwnd, op.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), 1);
+            }
+        },
     }
 }
 
-pub(super) unsafe fn on_mouse_wheel(hwnd: HWND, id: &str, delta: i32) -> bool {
+pub(super) unsafe fn on_mouse_wheel(hwnd: HWND, id: &str, delta: i32, lx: i32, ly: i32) -> bool {
+    let step = if delta == 0 { 0 } else if delta.abs() < 120 { if delta > 0 { -1 } else { 1 } } else { -(delta / 120) };
+    if step != 0 && super::host_stack::wheel_hits_stack(id, lx, ly) {
+        return super::host_stack::apply_stack_select(id, StackSelect::Step(step as isize));
+    }
     let Some((_, WidgetKind::Lyrics, ..)) = find_info(hwnd) else { return false; };
     let Some((h_px, dpi)) = HOST.with_borrow(|h| h.wins.get(id).map(|w| (w.rect[3] - w.rect[1], w.dpi))) else { return false; };
     let (len, active, is_synced) = match media::lyrics_status() {
@@ -210,7 +252,6 @@ pub(super) unsafe fn on_mouse_wheel(hwnd: HWND, id: &str, delta: i32) -> bool {
         media::LyricsStatus::Found { data: LyricsData::Plain(lines), .. } => (lines.len(), None, false),
         _ => return false,
     };
-    let step = if delta == 0 { 0 } else if delta.abs() < 120 { if delta > 0 { -1 } else { 1 } } else { -(delta / 120) };
     let visible = render_lyrics::lyrics_visible_lines(h_px, dpi, is_synced);
     let now = std::time::Instant::now();
     STATE.with_borrow_mut(|s| {

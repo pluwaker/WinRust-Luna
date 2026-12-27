@@ -66,7 +66,10 @@ impl Palette {
                 fg, muted: fg, accent: hi, on_accent: hi_fg, today: hi, success: hi, danger: 0xFF453A,
             };
         }
-        let accent = presets::preset_accent(profile_id);
+        let accent = match profile_id.trim() {
+            "pulse" => presets::PULSE_ACCENT,
+            _ => presets::preset_accent(profile_id),
+        };
         let glass = is_transparency_enabled();
         Self {
             bg_argb: if glass { tokens::argb(tokens::CARD_BG, tokens::CARD_ALPHA) } else { tokens::argb(tokens::OPAQUE_BG, 255) },

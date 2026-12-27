@@ -296,10 +296,10 @@ mod tests {
 
         let d = std::env::temp_dir().join(format!("winrust-settings-luna-gap-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        let initial = media_prefs::MediaPrefs { pinned_app_id: "ru.yandex.desktop.music".into(), trace_enabled: true, top_gap_dip: 0 };
+        let initial = media_prefs::MediaPrefs { pinned_app_id: "ru.yandex.desktop.music".into(), trace_enabled: true, top_gap_dip: 0, ..media_prefs::MediaPrefs::default() };
         media_prefs::save_media_prefs_in(&d, &initial).unwrap();
         assert_eq!(cycle_top_gap_in(&d).unwrap(), 12);
-        assert_eq!(media_prefs::load_media_prefs_in(&d), media_prefs::MediaPrefs { pinned_app_id: "ru.yandex.desktop.music".into(), trace_enabled: true, top_gap_dip: 12 });
+        assert_eq!(media_prefs::load_media_prefs_in(&d), media_prefs::MediaPrefs { pinned_app_id: "ru.yandex.desktop.music".into(), trace_enabled: true, top_gap_dip: 12, ..media_prefs::MediaPrefs::default() });
         assert_eq!(cycle_top_gap_in(&d).unwrap(), 0);
         assert_eq!(media_prefs::load_media_prefs_in(&d), initial);
         let _ = std::fs::remove_dir_all(&d);
@@ -309,10 +309,10 @@ mod tests {
     fn trace_toggle_flips_and_preserves_pinned_source() {
         let d = std::env::temp_dir().join(format!("winrust-settings-luna-trace-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        let initial = media_prefs::MediaPrefs { pinned_app_id: "Yandex.Music".into(), trace_enabled: false, top_gap_dip: 12 };
+        let initial = media_prefs::MediaPrefs { pinned_app_id: "Yandex.Music".into(), trace_enabled: false, top_gap_dip: 12, ..media_prefs::MediaPrefs::default() };
         media_prefs::save_media_prefs_in(&d, &initial).unwrap();
         assert!(toggle_trace_in(&d).unwrap());
-        assert_eq!(media_prefs::load_media_prefs_in(&d), media_prefs::MediaPrefs { pinned_app_id: "Yandex.Music".into(), trace_enabled: true, top_gap_dip: 12 });
+        assert_eq!(media_prefs::load_media_prefs_in(&d), media_prefs::MediaPrefs { pinned_app_id: "Yandex.Music".into(), trace_enabled: true, top_gap_dip: 12, ..media_prefs::MediaPrefs::default() });
         assert!(!toggle_trace_in(&d).unwrap());
         assert!(!media_prefs::load_media_prefs_in(&d).trace_enabled);
         assert_eq!(media_prefs::load_media_prefs_in(&d).pinned_app_id, "Yandex.Music");

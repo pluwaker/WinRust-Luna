@@ -5,10 +5,17 @@ use winrust_common::luna as ln;
 
 #[path = "luna_media.rs"]
 mod luna_media;
+#[path = "luna_profiles.rs"]
+mod luna_profiles;
+#[path = "luna_scenes.rs"]
+mod luna_scenes;
 pub(crate) use luna_media::{cycle_lyrics_source, cycle_media_source, cycle_top_gap, toggle_trace};
-
-const PRESET_LUNA05: &str = "luna05";
-const PRESET_AURORA: &str = "aurora";
+pub(crate) use luna_profiles::{
+    change_dock, delete_active as delete_profile, duplicate_active as duplicate_profile,
+    export_active as export_profile, import_file as import_profile, preset_label,
+};
+use luna_profiles::PRESET_LUNA05;
+pub(crate) use luna_scenes::change as change_scene;
 
 fn heading() -> &'static str {
     t!("Профили рабочего стола", "Desktop profiles", ar: "ملفات تعريف سطح المكتب", ja: "デスクトップ プロファイル", pt: "Perfis da área de trabalho", zh: "桌面配置文件", es: "Perfiles de escritorio", de: "Desktop-Profile", fr: "Profils de bureau", tr: "Masaüstü profilleri", tw: "桌面設定檔", ko: "바탕 화면 프로필", uk: "Профілі робочого стола", pl: "Profile pulpitu")
@@ -26,25 +33,17 @@ fn native_desktop_enabled() -> bool {
     sys::dword(HKEY_CURRENT_USER, r"Software\rs-shell", "NativeDesktop") == Some(1)
 }
 
-/// Display label for a built-in Luna preset id.
-pub(crate) fn preset_label(id: &str) -> &'static str {
-    match id.trim() {
-        PRESET_AURORA => t!("Сияние", "Aurora", ar: "أورورا", ja: "オーロラ", pt: "Aurora", zh: "极光", es: "Aurora", de: "Aurora", fr: "Aurore", tr: "Aurora", tw: "極光", ko: "오로라", uk: "Сяйво", pl: "Zorza"),
-        _ => t!("Луна 05", "Luna 05", ar: "لونا 05", ja: "Luna 05", pt: "Luna 05", zh: "Luna 05", es: "Luna 05", de: "Luna 05", fr: "Luna 05", tr: "Luna 05", tw: "Luna 05", ko: "Luna 05", uk: "Луна 05", pl: "Luna 05"),
-    }
-}
-
-/// Alternates between the two built-in presets (`luna05` and `aurora`).
-pub(crate) fn next_preset_id(current: &str) -> &'static str {
-    if current.trim() == PRESET_AURORA { PRESET_LUNA05 } else { PRESET_AURORA }
+/// Alternates across built-in presets (`luna05`, `aurora`, `pulse`) and user profiles.
+pub(crate) fn next_preset_id(current: &str) -> String {
+    luna_profiles::next_profile_id(current, &ln::profiles::list_profiles())
 }
 
 fn preset_value() -> String {
-    preset_label(&ln::load().profile_id).into()
+    luna_profiles::profile_label(&ln::load().profile_id, &ln::profiles::list_profiles())
 }
 
 fn preset_hint() -> &'static str {
-    t!("Нажмите, чтобы переключить «Луна 05» (11 виджетов) и «Сияние» (5 виджетов)", "Click to switch between Luna 05 (11 widgets) and Aurora (5 widgets)", ar: "انقر للتبديل بين Luna 05 (11 أداة) وAurora (5 أدوات)", ja: "クリックして Luna 05（11個）とオーロラ（5個）を切り替え", pt: "Clique para alternar entre Luna 05 (11 widgets) e Aurora (5 widgets)", zh: "点击在 Luna 05（11 个小组件）与极光（5 个小组件）间切换", es: "Haz clic para cambiar entre Luna 05 (11 widgets) y Aurora (5 widgets)", de: "Klicken, um zwischen Luna 05 (11 Widgets) und Aurora (5 Widgets) zu wechseln", fr: "Cliquez pour basculer entre Luna 05 (11 widgets) et Aurore (5 widgets)", tr: "Luna 05 (11 araç) ve Aurora (5 araç) arasında geçiş yapmak için tıklayın", tw: "按一下可在 Luna 05（11 個小工具）與極光（5 個小工具）間切換", ko: "클릭하여 Luna 05(위젯 11개)와 오로라(위젯 5개) 전환", uk: "Натисніть, щоб перемкнути «Луна 05» (11 віджетів) та «Сяйво» (5 віджетів)", pl: "Kliknij, aby przełączyć między Luna 05 (11 widżetów) a Zorza (5 widżetów)")
+    t!("Переключение между «Луна 05», «Сияние», «Пульс» и пользовательскими профилями", "Cycles through Luna 05, Aurora, Pulse, and user profiles", ar: "التبديل بين Luna 05 وAurora وPulse والملفات الشخصية", ja: "Luna 05・オーロラ・パルスとユーザープロファイルを切替", pt: "Alterna entre Luna 05, Aurora, Pulso e perfis do usuário", zh: "在 Luna 05、极光、脉动及用户配置间切换", es: "Alterna entre Luna 05, Aurora, Pulso y perfiles de usuario", de: "Wechselt zwischen Luna 05, Aurora, Puls und eigenen Profilen", fr: "Bascule entre Luna 05, Aurore, Pouls et vos profils", tr: "Luna 05, Aurora, Nabız ve kullanıcı profilleri arasında geçiş", tw: "在 Luna 05、極光、脈動與使用者設定檔間切換", ko: "Luna 05, 오로라, 펄스 및 사용자 프로필 순환", uk: "Перемикає між «Луна 05», «Сяйво», «Пульс» і власними профілями", pl: "Przełącza między Luna 05, Zorza, Puls i własnymi profilami")
 }
 
 /// Summary of visible and hidden widgets in the active profile.
@@ -123,6 +122,8 @@ fn build_rows(profile: &ln::Profile, status: &'static str, has_backup: bool) -> 
                 widgets_summary(&profile.widgets),
             ),
         ]);
+        out.extend(luna_profiles::profile_rows(profile));
+        out.extend(luna_profiles::dock_rows(profile));
         out.extend(luna_media::rows(profile));
         out.push(Row::Cycle(
             t!("Восстановить эталон Luna 05", "Restore Luna 05 factory", ar: "استعادة تخطيط Luna 05 الأصلي", ja: "Luna 05 初期配置を復元", pt: "Restaurar padrão Luna 05", zh: "恢复 Luna 05 默认布局", es: "Restaurar Luna 05 de fábrica", de: "Luna 05 Standard wiederherstellen", fr: "Restaurer Luna 05 d’origine", tr: "Luna 05 varsayılanını geri yükle", tw: "還原 Luna 05 預設版面", ko: "Luna 05 기본 배치 복원", uk: "Відновити еталон Luna 05", pl: "Przywróć wzorzec Luna 05").into(),
@@ -152,6 +153,7 @@ fn build_rows(profile: &ln::Profile, status: &'static str, has_backup: bool) -> 
                 summary,
             ));
         }
+        out.extend(luna_scenes::rows(profile));
     }
     out
 }
@@ -179,8 +181,8 @@ pub(crate) fn toggle() {
 pub(crate) fn switch_preset() {
     if !ln::enabled() { return; }
     let next = next_preset_id(&ln::load().profile_id);
-    match ln::switch_profile(next) {
-        Ok(_) => ln::broadcast(),
+    match ln::switch_profile(&next) {
+        Ok(_) => { ln::broadcast(); sync(); }
         Err(e) => note(tf!("Не удалось переключить пресет Luna: {}", "Could not switch Luna preset: {}", ar: "تعذّر تبديل إعداد Luna المسبق: {}", ja: "Luna プリセットを切り替えられませんでした: {}", pt: "Não foi possível alternar a predefinição Luna: {}", zh: "无法切换 Luna 预设：{}", es: "No se pudo cambiar el preajuste de Luna: {}", de: "Luna-Voreinstellung konnte nicht gewechselt werden: {}", fr: "Impossible de changer le préréglage Luna : {}", tr: "Luna ön ayarı değiştirilemedi: {}", tw: "無法切換 Luna 預設集：{}", ko: "Luna 프리셋을 전환할 수 없습니다: {}", uk: "Не вдалося перемкнути пресет Luna: {}", pl: "Nie udało się przełączyć presetu Luna: {}", e)),
     }
 }
@@ -211,7 +213,8 @@ pub(crate) fn restore_backup() {
 
 fn update_section(rows: &mut Vec<Row>, fresh: Vec<Row>) -> bool {
     let Some(i) = rows.iter().position(|r| matches!(r, Row::Header(s) if s == heading())) else { return false };
-    let end = rows[i + 1..].iter().position(|r| matches!(r, Row::Header(_))).map_or(rows.len(), |off| i + 1 + off);
+    let scenes_h = luna_scenes::heading();
+    let end = rows[i + 1..].iter().position(|r| matches!(r, Row::Header(s) if s != scenes_h)).map_or(rows.len(), |off| i + 1 + off);
     rows.splice(i..end, fresh);
     true
 }
@@ -272,13 +275,20 @@ mod tests {
 
     #[test]
     fn preset_labels_and_selection_alternate() {
-        assert_ne!(preset_label(PRESET_LUNA05), preset_label(PRESET_AURORA));
+        let builtins = [
+            ln::profiles::ProfileMeta { id: "luna05".into(), name: "Luna 05".into(), builtin: true, active: false, widget_count: 11 },
+            ln::profiles::ProfileMeta { id: "aurora".into(), name: "Aurora".into(), builtin: true, active: false, widget_count: 5 },
+            ln::profiles::ProfileMeta { id: "pulse".into(), name: "Пульс".into(), builtin: true, active: false, widget_count: 3 },
+        ];
+        assert_ne!(preset_label(PRESET_LUNA05), preset_label(luna_profiles::PRESET_AURORA));
+        assert_ne!(preset_label(luna_profiles::PRESET_AURORA), preset_label(luna_profiles::PRESET_PULSE));
         assert_eq!(preset_label("unknown"), preset_label(PRESET_LUNA05));
-        assert_eq!(next_preset_id(PRESET_LUNA05), PRESET_AURORA);
-        assert_eq!(next_preset_id(PRESET_AURORA), PRESET_LUNA05);
-        assert_eq!(next_preset_id("unknown"), PRESET_AURORA);
+        assert_eq!(luna_profiles::next_profile_id(PRESET_LUNA05, &builtins), luna_profiles::PRESET_AURORA);
+        assert_eq!(luna_profiles::next_profile_id(luna_profiles::PRESET_AURORA, &builtins), luna_profiles::PRESET_PULSE);
+        assert_eq!(luna_profiles::next_profile_id(luna_profiles::PRESET_PULSE, &builtins), PRESET_LUNA05);
         assert_eq!(ln::presets::preset_widgets(PRESET_LUNA05).len(), 11);
-        assert_eq!(ln::presets::preset_widgets(PRESET_AURORA).len(), 5);
+        assert_eq!(ln::presets::preset_widgets(luna_profiles::PRESET_AURORA).len(), 5);
+        assert_eq!(ln::presets::preset_widgets(luna_profiles::PRESET_PULSE).len(), 3);
     }
 
     #[test]
@@ -287,7 +297,7 @@ mod tests {
         let s_all = widgets_summary(&all);
         assert!(s_all.contains("11") && s_all.contains('0'), "got: {s_all}");
 
-        let mut mixed = ln::presets::preset_widgets(PRESET_AURORA);
+        let mut mixed = ln::presets::preset_widgets(luna_profiles::PRESET_AURORA);
         mixed[0].visible = false;
         mixed[2].visible = false;
         let s_mixed = widgets_summary(&mixed);
@@ -364,7 +374,8 @@ mod tests {
         let mut page = vec![
             Row::Header(heading().into()),
             Row::Info("a".into(), "1".into()),
-            Row::Info("b".into(), "2".into()),
+            Row::Header(luna_scenes::heading().into()),
+            Row::Info("s".into(), "2".into()),
             Row::Header("Next".into()),
             Row::Info("keep".into(), "ok".into()),
         ];

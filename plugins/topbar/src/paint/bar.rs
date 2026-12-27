@@ -137,9 +137,8 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
                 app_mark(dc, RECT { left: x + (bw - pw) / 2, top: py, right: x + (bw + pw) / 2, bottom: py + sc(3) }, bw, &b.wins, col, act || att, false);
             } else {
                 // squeezes a little on click, lifts a pixel on hover; the size itself never changes
-                let want = bar_compact_icon();
-                let isz = (want.min(bw - sc(6)).min(bot - top - sc(4)) as f32 * (1.0 - 0.10 * tp)) as i32;
-                task_icon(dc, ic, x + (bw - isz) / 2, mid - isz / 2 - sc(2) - (sc(1) as f32 * th) as i32, isz, att, &b.wins);
+                let (isz, iy) = luna::dock_fx::compact_icon(i, hot, n, bar_compact_icon().min(bw - sc(6)).min(bot - top - sc(4)), top, mid, th, tp);
+                task_icon(dc, ic, x + (bw - isz) / 2, iy, isz, att, &b.wins);
                 if !b.wins.is_empty() {
                     let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
                     let pw = sc(6) + (sc(12) as f32 * ta) as i32; // the running-app pill stretches when its window is active

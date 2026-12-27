@@ -48,6 +48,7 @@ pub fn restore_luna05_factory_in(d: &Path) -> io::Result<Profile> {
         prev: cur.prev,
         revision: cur.revision + 1,
         widgets: presets::preset_widgets("luna05"),
+        stacks: Vec::new(),
     };
     save_in(d, &next)?;
     Ok(next)
@@ -104,6 +105,7 @@ mod tests {
                 WidgetInstance::new("p4", WidgetKind::Photo, Anchor::Left, 0, 1, 1, 1),
                 WidgetInstance::new("np", WidgetKind::NowPlaying, Anchor::Right, 0, 0, 2, 1),
             ],
+            stacks: Vec::new(),
         };
         save_in(&d, &personal).unwrap();
         assert!(!has_user_backup_in(&d));

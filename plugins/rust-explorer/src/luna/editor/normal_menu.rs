@@ -20,7 +20,7 @@ const PIN_SESSION_BASE: usize = 101;
 const PIN_SESSION_CAP: usize = 16;
 
 pub(super) fn supports_source_pin(kind: WidgetKind) -> bool {
-    matches!(kind, WidgetKind::NowPlaying | WidgetKind::RecordPlayer | WidgetKind::Lyrics)
+    matches!(kind, WidgetKind::NowPlaying | WidgetKind::RecordPlayer | WidgetKind::Lyrics | WidgetKind::Cover)
 }
 
 fn pin_session_label(display_name: &str, app_id: &str) -> String {

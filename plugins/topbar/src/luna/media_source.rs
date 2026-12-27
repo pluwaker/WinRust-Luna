@@ -58,6 +58,15 @@ pub(crate) fn invalidate_prefs() {
 /// Returns cached `top_gap_dip` from `MediaPrefs` (0 flush default, 12 floating).
 pub(crate) fn top_gap_dip() -> u8 { prefs().top_gap_dip }
 
+/// Returns cached `dock_magnify` from `MediaPrefs` (default `true`).
+pub(crate) fn dock_magnify() -> bool { prefs().dock_magnify }
+
+/// Returns cached `dock_magnify_pct` from `MediaPrefs` (`100..=150`, default `125`).
+pub(crate) fn dock_magnify_pct() -> u8 { prefs().dock_magnify_pct }
+
+/// Returns cached `dock_gap_dip` from `MediaPrefs` (`0..=24`, default `14`).
+pub(crate) fn dock_gap_dip() -> u8 { prefs().dock_gap_dip }
+
 /// Returns cached `MediaPrefs`, loading from disk only when uncached or invalidated.
 pub(crate) fn prefs() -> MediaPrefs {
     if let Ok(g) = prefs_cache().lock() {

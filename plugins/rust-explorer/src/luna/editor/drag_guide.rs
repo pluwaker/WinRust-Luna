@@ -15,6 +15,7 @@ use windows_sys::Win32::{
 use super::{session, ui_util};
 
 const CLASS_NAME: &str = "RxLunaDragGuide";
+const STACK_TIMER_ID: usize = 0x57AC;
 
 #[derive(Clone)]
 pub(super) struct PlaceSlot {
@@ -26,7 +27,7 @@ pub(super) struct PlaceSlot {
 }
 
 enum GuideMode {
-    Drag { origin: RECT, preview: Option<(RECT, bool)> },
+    Drag { origin: RECT, preview: Option<(RECT, bool)>, stack_label: Option<String> },
     Place { widget_id: String, origin: RECT, slots: Vec<PlaceSlot>, hover: Option<usize> },
 }
 
@@ -63,15 +64,25 @@ unsafe fn paint(st: &GuideState) {
     let red = tokens::TODAY;
     ui_util::with_layered_surface(st.hwnd, w, h, |g, _| {
         match &st.mode {
-            GuideMode::Drag { origin, preview } => {
+            GuideMode::Drag { origin, preview, stack_label } => {
                 let o = local_rect(*origin, st.mon);
                 ui_util::fill_round_rect(g, o.left as f32, o.top as f32, (o.right - o.left) as f32, (o.bottom - o.top) as f32, rad, tokens::argb(0xFFFFFF, 76), tokens::argb(0xFFFFFF, 120), 1.5);
                 if let Some((pr, valid)) = preview {
                     let lr = local_rect(*pr, st.mon);
-                    let (fill, rim) = if *valid { (tokens::argb(accent, 42), tokens::argb(accent, 235)) }
+                    let (fill, rim) = if stack_label.is_some() { (tokens::argb(accent, 64), tokens::argb(accent, 255)) }
+                        else if *valid { (tokens::argb(accent, 42), tokens::argb(accent, 235)) }
                         else { (tokens::argb(red, 48), tokens::argb(red, 235)) };
                     ui_util::fill_round_rect(g, lr.left as f32, lr.top as f32, (lr.right - lr.left) as f32, (lr.bottom - lr.top) as f32, rad, fill, rim, stroke);
-                    if !*valid { draw_forbidden_x(g, lr, tokens::argb(red, 235), stroke); }
+                    if !*valid && stack_label.is_none() { draw_forbidden_x(g, lr, tokens::argb(red, 235), stroke); }
+                    if let Some(lbl) = stack_label {
+                        let pw = ui_util::sc(92, st.dpi);
+                        let ph = ui_util::sc(26, st.dpi);
+                        let px = ((lr.left + lr.right - pw) / 2).max(4);
+                        let py = ((lr.top + lr.bottom - ph) / 2).max(4);
+                        let badge = RECT { left: px, top: py, right: px + pw, bottom: py + ph };
+                        ui_util::fill_round_rect(g, px as f32, py as f32, pw as f32, ph as f32, (ph / 2) as f32, tokens::argb(accent, 248), 0, 0.0);
+                        ui_util::draw_text_gp(g, lbl, badge, &ui_util::ui_face(), ui_util::sc(12, st.dpi) as f32, true, tokens::argb(tokens::ON_ACCENT, 255), windows_sys::Win32::Graphics::GdiPlus::StringAlignmentCenter);
+                    }
                 }
             }
             GuideMode::Place { origin, slots, hover, .. } => {
@@ -146,6 +157,11 @@ unsafe extern "system" fn guide_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_RBUTTONUP => { close(); 0 }
+        WM_TIMER if wp == STACK_TIMER_ID => {
+            KillTimer(h, STACK_TIMER_ID);
+            session::on_stack_hold_tick();
+            0
+        }
         WM_KEYDOWN if wp == VK_ESCAPE as WPARAM => { close(); 0 }
         WM_NCDESTROY => {
             GUIDE.with_borrow_mut(|slot| if slot.as_ref().is_some_and(|st| st.hwnd == h) { *slot = None; });
@@ -155,12 +171,25 @@ unsafe extern "system" fn guide_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     }
 }
 
-pub(super) fn show_drag(owner: HWND, mon: [i32; 4], dpi: u32, origin: RECT, preview: Option<(RECT, bool)>) {
+pub(super) fn show_drag(
+    owner: HWND,
+    mon: [i32; 4],
+    dpi: u32,
+    origin: RECT,
+    preview: Option<(RECT, bool)>,
+    stack_label: Option<String>,
+    arm_stack_timer: bool,
+) {
     unsafe {
         let hwnd = ensure_window(owner, mon, false);
         if hwnd.is_null() { return; }
-        let st = GuideState { hwnd, mon, dpi, interactive: false, mode: GuideMode::Drag { origin, preview } };
+        let st = GuideState { hwnd, mon, dpi, interactive: false, mode: GuideMode::Drag { origin, preview, stack_label } };
         paint(&st);
+        if arm_stack_timer {
+            SetTimer(hwnd, STACK_TIMER_ID, super::session_math::STACK_HOLD_MS as u32 + 10, None);
+        } else {
+            KillTimer(hwnd, STACK_TIMER_ID);
+        }
         GUIDE.with_borrow_mut(|slot| *slot = Some(st));
     }
 }
@@ -183,7 +212,10 @@ pub(super) fn is_placing() -> bool {
 pub(super) fn close() {
     if let Some(st) = GUIDE.with_borrow_mut(|slot| slot.take()) {
         if !st.hwnd.is_null() && unsafe { IsWindow(st.hwnd) != 0 } {
-            unsafe { let _ = DestroyWindow(st.hwnd); }
+            unsafe {
+                KillTimer(st.hwnd, STACK_TIMER_ID);
+                let _ = DestroyWindow(st.hwnd);
+            }
         }
     }
 }

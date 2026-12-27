@@ -1,11 +1,12 @@
 //! topbar: Luna M1 integration (active state, dual-edge work-area math, and status capsule lifecycle).
 
 use super::*;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use winrust_common::luna::{layout, tokens};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use winrust_common::luna::{layout, presets, tokens};
 
 mod capsule;
 mod capsule_draw;
+pub(crate) mod dock_fx;
 mod hit;
 mod media_cover;
 pub(crate) mod media_pub;
@@ -13,6 +14,16 @@ pub(crate) mod media_source;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static HIDDEN: AtomicBool = AtomicBool::new(false);
+static ACCENT_RGB: AtomicU32 = AtomicU32::new(tokens::ACCENT);
+
+/// Cached active Luna profile accent (`0xRRGGBB`, supports `"luna05"`, `"aurora"`, `"pulse"`).
+pub(crate) fn accent_rgb() -> u32 {
+    ACCENT_RGB.load(Relaxed)
+}
+
+pub(crate) fn accent_for_profile(profile_id: &str) -> u32 {
+    presets::preset_accent(profile_id)
+}
 
 /// Whether the Luna desktop mode is currently active in topbar.
 pub(crate) fn active() -> bool {
@@ -34,9 +45,13 @@ pub(crate) fn dock_height_px() -> i32 {
     layout::dip_to_px(tokens::DOCK_H, dpi())
 }
 
-/// Luna dock bottom gap (`tokens::DOCK_BOTTOM`) scaled to physical pixels at the main bar's DPI.
+/// Luna dock bottom gap (`media_source::dock_gap_dip()`, default `tokens::DOCK_BOTTOM`) in physical px.
 pub(crate) fn dock_gap_px() -> i32 {
-    layout::dip_to_px(tokens::DOCK_BOTTOM, dpi())
+    dock_gap_px_for(media_source::dock_gap_dip(), dpi())
+}
+
+pub(crate) fn dock_gap_px_for(gap_dip: u8, dpi: u32) -> i32 {
+    layout::dip_to_px(i32::from(gap_dip.min(24)), dpi)
 }
 
 /// Top work-area strip reserved for Luna's island and status capsule (0 when Luna is off).
@@ -66,10 +81,13 @@ pub(crate) fn work_area(mon: [i32; 4], bottom_bar: bool, own_work: [i32; 4]) -> 
 /// Reloads `winrust_common::luna` profile state and creates/updates or destroys the top-right status capsule.
 pub(crate) unsafe fn reload(hwnd: HWND) {
     i18n::luna::reload();
-    let on = i18n::luna::enabled();
+    let prof = i18n::luna::load();
+    let on = prof.enabled;
     ACTIVE.store(on, Relaxed);
+    ACCENT_RGB.store(accent_for_profile(&prof.profile_id), Relaxed);
     if !on {
         HIDDEN.store(false, Relaxed);
+        dock_fx::reset();
         fly::close_if_capsule();
         capsule::destroy();
         return;
@@ -127,6 +145,7 @@ pub(crate) unsafe fn on_ipc(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
             island::update();
         }
         l::CMD_TIMER_DONE => island::on_timer_done(),
+        l::CMD_SCENE_RELOAD => {}
         _ => {}
     }
 }
@@ -135,6 +154,7 @@ pub(crate) unsafe fn on_ipc(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
 pub(crate) unsafe fn on_destroy() {
     ACTIVE.store(false, Relaxed);
     HIDDEN.store(false, Relaxed);
+    dock_fx::reset();
     fly::close_if_capsule();
     capsule::destroy();
 }
@@ -210,5 +230,17 @@ mod tests {
         assert!(!luna_moves_status_for(true, true, false, false)); // vertical side bar keeps own status
         assert!(!luna_moves_status_for(true, false, true, false)); // top bar keeps own status
         assert!(!luna_moves_status_for(true, false, false, true)); // secondary monitor bar keeps own clock/status
+    }
+
+    #[test]
+    fn dock_gap_and_pulse_accent_helpers() {
+        assert_eq!(dock_gap_px_for(tokens::DOCK_BOTTOM as u8, 96), 14);
+        assert_eq!(dock_gap_px_for(0, 96), 0);
+        assert_eq!(dock_gap_px_for(24, 96), 24);
+        assert_eq!(dock_gap_px_for(99, 96), 24); // clamped to 0..=24
+        assert_eq!(dock_gap_px_for(14, 144), 21);
+        assert_eq!(accent_for_profile("luna05"), presets::LUNA05_ACCENT);
+        assert_eq!(accent_for_profile("aurora"), presets::AURORA_ACCENT);
+        assert_eq!(accent_for_profile("pulse"), presets::PULSE_ACCENT);
     }
 }

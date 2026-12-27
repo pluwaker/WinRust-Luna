@@ -27,7 +27,7 @@ thread_local! {
 
 /// Luna island colors `(bg, line, fg, muted, accent)` matching `winrust_common::luna::tokens`.
 pub(super) fn colors() -> (u32, u32, u32, u32, u32) {
-    (tokens::colorref(tokens::MENU_BG), rgb(46, 48, 56), tokens::colorref(tokens::FG), tokens::colorref(tokens::MUTED), tokens::colorref(tokens::ACCENT))
+    (tokens::colorref(tokens::MENU_BG), rgb(46, 48, 56), tokens::colorref(tokens::FG), tokens::colorref(tokens::MUTED), tokens::colorref(crate::luna::accent_rgb()))
 }
 
 /// Whether the collapsed Luna playing pill should stay visible in the reserved top strip.

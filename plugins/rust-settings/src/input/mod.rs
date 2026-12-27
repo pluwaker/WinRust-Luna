@@ -204,6 +204,12 @@ pub(super) unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
         Op::LunaRestoreFactory => luna::restore_factory(),
         Op::LunaRestoreBackup => luna::restore_backup(),
         Op::LunaTopGap => luna::cycle_top_gap(),
+        Op::LunaProfileDup => luna::duplicate_profile(),
+        Op::LunaProfileExport => luna::export_profile(_hwnd),
+        Op::LunaProfileImport => luna::import_profile(_hwnd),
+        Op::LunaProfileDelete => luna::delete_profile(),
+        Op::LunaDockMagnify | Op::LunaDockMagnifyPct | Op::LunaDockGap => luna::change_dock(op),
+        Op::LunaSceneEnable | Op::LunaSceneId | Op::LunaSceneAudio | Op::LunaSceneFps | Op::LunaSceneColor | Op::LunaSceneSens | Op::LunaSceneBright | Op::LunaSceneSavePng | Op::LunaSceneReset => luna::change_scene(op),
         _ => {}
     }
 }

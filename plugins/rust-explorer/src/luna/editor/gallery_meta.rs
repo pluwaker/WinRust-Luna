@@ -50,15 +50,20 @@ pub(crate) fn kind_title(kind: WidgetKind) -> &'static str {
         WidgetKind::Clock => t!("Часы", "Clock", tw: "時鐘"),
         WidgetKind::AnalogClock => t!("Стрелочные часы", "Analog Clock", tw: "類比時鐘"),
         WidgetKind::RecordPlayer => t!("Пластинка", "Record Player", tw: "黑膠唱機"),
+        WidgetKind::Cover => t!("Обложка", "Cover", tw: "封面"),
+        WidgetKind::Spectrum => t!("Спектр", "Spectrum", tw: "頻譜"),
+        WidgetKind::Custom => t!("Конструктор", "Custom", tw: "自訂"),
+        WidgetKind::Event => t!("Событие", "Event", tw: "活動"),
+        WidgetKind::Devices => t!("Устройства", "Devices", tw: "裝置"),
     }
 }
 
 fn kind_category(kind: WidgetKind) -> Category {
     match kind {
-        WidgetKind::Photo => Category::Photo,
-        WidgetKind::Notes | WidgetKind::Timer | WidgetKind::Month => Category::Productivity,
-        WidgetKind::Lyrics | WidgetKind::NowPlaying | WidgetKind::RecordPlayer => Category::Media,
-        WidgetKind::CpuMemory | WidgetKind::Forecast | WidgetKind::Clock | WidgetKind::AnalogClock => Category::System,
+        WidgetKind::Photo | WidgetKind::Cover => Category::Photo,
+        WidgetKind::Notes | WidgetKind::Timer | WidgetKind::Month | WidgetKind::Custom | WidgetKind::Event => Category::Productivity,
+        WidgetKind::Lyrics | WidgetKind::NowPlaying | WidgetKind::RecordPlayer | WidgetKind::Spectrum => Category::Media,
+        WidgetKind::CpuMemory | WidgetKind::Forecast | WidgetKind::Clock | WidgetKind::AnalogClock | WidgetKind::Devices => Category::System,
     }
 }
 
@@ -75,6 +80,11 @@ fn kind_hint(kind: WidgetKind) -> &'static str {
         WidgetKind::Clock => t!("Локальное время · оффлайн", "Local time · offline", tw: "本機時間 · 離線"),
         WidgetKind::AnalogClock => t!("Аналоговый циферблат · оффлайн", "Analog dial · offline", tw: "類比錶盤 · 離線"),
         WidgetKind::RecordPlayer => t!("Медиасессия Windows", "Windows media session", tw: "Windows 媒體工作階段"),
+        WidgetKind::Cover => t!("Обложка трека · медиасессия", "Track cover · media session", tw: "曲目封面 · 媒體工作階段"),
+        WidgetKind::Spectrum => t!("Аудиоспектр · WASAPI loopback", "Audio spectrum · WASAPI loopback", tw: "音訊頻譜 · WASAPI 迴路"),
+        WidgetKind::Custom => t!("Свой шаблон · до 32 слоёв", "Custom template · up to 32 layers", tw: "自訂範本 · 最多 32 圖層"),
+        WidgetKind::Event => t!("Обратный отсчёт до даты", "Countdown to date", tw: "日期倒數"),
+        WidgetKind::Devices => t!("Батарея и питание · оффлайн", "Battery & power · offline", tw: "電池與電源 · 離線"),
     }
 }
 
@@ -115,10 +125,11 @@ pub(crate) fn catalog(widgets: &[WidgetInstance], cat: Category, query: &str) ->
         return out;
     }
 
-    const ALL_KINDS: [WidgetKind; 11] = [
-        WidgetKind::Photo, WidgetKind::Notes, WidgetKind::Timer, WidgetKind::Month,
-        WidgetKind::Lyrics, WidgetKind::NowPlaying, WidgetKind::RecordPlayer,
-        WidgetKind::CpuMemory, WidgetKind::Forecast, WidgetKind::Clock, WidgetKind::AnalogClock,
+    const ALL_KINDS: [WidgetKind; 16] = [
+        WidgetKind::Photo, WidgetKind::Cover, WidgetKind::Notes, WidgetKind::Timer, WidgetKind::Month,
+        WidgetKind::Event, WidgetKind::Custom, WidgetKind::Lyrics, WidgetKind::NowPlaying,
+        WidgetKind::RecordPlayer, WidgetKind::Spectrum, WidgetKind::CpuMemory, WidgetKind::Forecast,
+        WidgetKind::Clock, WidgetKind::AnalogClock, WidgetKind::Devices,
     ];
     for kind in ALL_KINDS {
         let kc = kind_category(kind);
@@ -149,6 +160,11 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].restore_id.as_deref(), Some("angel"));
         assert!(!catalog(&[], Category::Media, "").is_empty());
+        assert!(catalog(&[], Category::All, "").iter().any(|it| it.kind == WidgetKind::Cover));
+        assert!(catalog(&[], Category::All, "").iter().any(|it| it.kind == WidgetKind::Spectrum));
+        assert!(catalog(&[], Category::All, "").iter().any(|it| it.kind == WidgetKind::Custom));
+        assert!(catalog(&[], Category::All, "").iter().any(|it| it.kind == WidgetKind::Event));
+        assert!(catalog(&[], Category::All, "").iter().any(|it| it.kind == WidgetKind::Devices));
         assert!(catalog(&[], Category::All, "zzz-no-match-zzz").is_empty());
     }
 }

@@ -119,7 +119,7 @@ unsafe fn draw_chrome(dc: HDC, w: i32, h: i32, dpi: u32, floating: bool, hover_p
     }
     if let Some((cx, cy, d)) = badge_px {
         let mut db: *mut GpSolidFill = null_mut();
-        GdipCreateSolidFill(tokens::argb(tokens::ACCENT, 255), &mut db);
+        GdipCreateSolidFill(tokens::argb(super::accent_rgb(), 255), &mut db);
         GdipFillEllipse(g, db as *mut GpBrush, cx - d * 0.5, cy - d * 0.5, d, d);
         GdipDeleteBrush(db as *mut GpBrush);
     }

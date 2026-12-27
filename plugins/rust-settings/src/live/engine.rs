@@ -16,7 +16,7 @@ pub(super) fn libraries(vdf: &str) -> Vec<String> {
         .collect()
 }
 
-fn json(path: &Path) -> Option<windows::Data::Json::JsonObject> {
+pub(super) fn json(path: &Path) -> Option<windows::Data::Json::JsonObject> {
     let text = std::fs::read_to_string(path).ok()?;
     windows::Data::Json::JsonObject::Parse(&windows::core::HSTRING::from(text.trim_start_matches('\u{feff}'))).ok()
 }
@@ -36,7 +36,7 @@ pub(super) fn project(dir: &Path) -> Option<Video> {
 
 
 /// Every Steam library folder, lower case.
-fn steam_libraries() -> Vec<String> {
+pub(super) fn steam_libraries() -> Vec<String> {
     let Some(steam) = sys::string_long(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath") else { return vec![] };
     let steam = steam.replace('/', r"\");
     let mut libs = libraries(&std::fs::read_to_string(format!(r"{steam}\steamapps\libraryfolders.vdf")).unwrap_or_default());

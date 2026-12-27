@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, fmt};
 use super::presets::preset_widgets;
 pub use super::schema_widget::{Anchor, GRID_ROWS, LEFT_COLS, RIGHT_COLS, WidgetInstance, WidgetKind, is_safe_id, unescape_val, validate_no_overlap};
 use super::schema_widget::{fmt_widget, validate_widget};
+use super::stacks::{StackGroup, fmt_stacks, parse_stack_entries, validate_stacks};
 
 pub const SCHEMA_VERSION: u32 = 2;
 
@@ -25,6 +26,7 @@ pub struct Profile {
     pub prev: Option<PrevSnapshot>,
     pub revision: u64,
     pub widgets: Vec<WidgetInstance>,
+    pub stacks: Vec<StackGroup>,
 }
 
 impl Default for Profile {
@@ -37,6 +39,7 @@ impl Default for Profile {
             prev: None,
             revision: 0,
             widgets: Vec::new(),
+            stacks: Vec::new(),
         }
     }
 }
@@ -101,6 +104,7 @@ pub fn parse_profile(text: &str) -> Result<Profile, ParseError> {
     let mut p = Profile::default();
     let (mut ps, mut pf, mut pd, mut po, mut pc) = (None, None, None, None, None);
     let mut raw_widgets: BTreeMap<usize, BTreeMap<String, String>> = BTreeMap::new();
+    let mut raw_stacks: BTreeMap<usize, BTreeMap<String, String>> = BTreeMap::new();
     for raw in text.strip_prefix('\u{FEFF}').unwrap_or(text).lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') { continue; }
@@ -112,6 +116,13 @@ pub fn parse_profile(text: &str) -> Result<Profile, ParseError> {
             if let Some((idx_s, field)) = rest.split_once('.') {
                 let idx = idx_s.parse::<usize>().map_err(|_| ParseError::Malformed(format!("bad widget index: {idx_s}")))?;
                 raw_widgets.entry(idx).or_default().insert(field.to_string(), v.to_string());
+                continue;
+            }
+        }
+        if let Some(rest) = k.strip_prefix("st.") {
+            if let Some((idx_s, field)) = rest.split_once('.') {
+                let idx = idx_s.parse::<usize>().map_err(|_| ParseError::Malformed(format!("bad stack index: {idx_s}")))?;
+                raw_stacks.entry(idx).or_default().insert(field.to_string(), v.to_string());
                 continue;
             }
         }
@@ -157,6 +168,10 @@ pub fn parse_profile(text: &str) -> Result<Profile, ParseError> {
     } else {
         for (idx, map) in raw_widgets { p.widgets.push(parse_widget_entry(&map, idx)?); }
     }
+    if !raw_stacks.is_empty() {
+        p.stacks = parse_stack_entries(&raw_stacks)?;
+        validate_stacks(&p.stacks, &p.widgets).map_err(ParseError::Malformed)?;
+    }
     Ok(p)
 }
 
@@ -173,6 +188,7 @@ pub fn format_profile(p: &Profile) -> String {
         ));
     }
     for (idx, w) in p.widgets.iter().enumerate() { fmt_widget(&mut out, idx, w); }
+    fmt_stacks(&mut out, &p.stacks);
     out
 }
 
@@ -191,9 +207,10 @@ mod tests {
         w.content_id = "notes-main".into();
         let p = Profile {
             schema_version: SCHEMA_VERSION, enabled: true, profile_id: "luna05".into(),
-            clock_widget: false, prev: Some(sample_snap()), revision: 7, widgets: vec![w],
+            clock_widget: false, prev: Some(sample_snap()), revision: 7, widgets: vec![w], stacks: Vec::new(),
         };
         let text = format!("\u{FEFF}# comment\n{}future_key=hello\n", format_profile(&p));
+        assert!(!text.contains("st.0."));
         assert_eq!(parse_profile(&text).unwrap(), p);
     }
 

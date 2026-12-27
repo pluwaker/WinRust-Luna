@@ -10,7 +10,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, PostMessageW, 
 use crate::style::{self, Corners, Side, Style, write_atomic_bytes};
 
 pub mod assets;
+#[cfg(feature = "audio")]
+mod audio_capture;
+pub mod audio_fft;
 pub mod backup;
+pub mod builder;
 pub mod grid;
 pub mod grid_ops;
 pub mod layout;
@@ -18,8 +22,11 @@ pub mod lyrics;
 pub mod media;
 pub mod media_prefs;
 pub mod presets;
+pub mod profiles;
+pub mod scenes;
 mod schema;
 mod schema_widget;
+pub mod stacks;
 pub mod store;
 mod store_notes;
 mod store_timer;
@@ -27,7 +34,9 @@ mod store_weather;
 pub mod tokens;
 pub mod trace;
 
+pub use grid::StackSelect;
 pub use schema::{Anchor, GRID_ROWS, LEFT_COLS, ParseError, PrevSnapshot, Profile, RIGHT_COLS, SCHEMA_VERSION, WidgetInstance, WidgetKind, format_profile, is_safe_id, parse_profile, validate_no_overlap};
+pub use stacks::{MAX_STACK_MEMBERS, StackGroup};
 
 const PROFILE_FILE: &str = "profile.txt";
 const BACKUP_FILE: &str = "profile.prev.txt";
@@ -46,6 +55,7 @@ pub const CMD_MEDIA_OPEN_SOURCE: usize = 14;
 pub const CMD_MEDIA_NEXT_OUTPUT: usize = 15;
 pub const CMD_MEDIA_PIN_SOURCE: usize = 16;
 pub const CMD_TIMER_DONE: usize = 17;
+pub const CMD_SCENE_RELOAD: usize = 18;
 
 /// `%APPDATA%\WinRust\luna`.
 pub fn dir() -> Option<PathBuf> { std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("WinRust").join("luna")) }
@@ -153,6 +163,7 @@ fn enable_in(d: &Path, profile_id: &str, snap: PrevSnapshot) -> io::Result<Profi
     let next = Profile {
         schema_version: SCHEMA_VERSION, enabled: true, profile_id: id.to_string(),
         clock_widget: existing.clock_widget, prev, revision: existing.revision + 1, widgets,
+        stacks: if existing.profile_id == id { existing.stacks } else { Vec::new() },
     };
     save_in(d, &next)?;
     Ok(next)
@@ -166,19 +177,10 @@ pub fn enable_with_snapshot(profile_id: &str) -> io::Result<Profile> {
     Ok(next)
 }
 
-/// Switches between profiles (e.g. `"luna05"` / `"aurora"`), preserving `prev` and per-profile widget layouts (B04).
+/// Switches between profiles (e.g. `"luna05"` / `"aurora"` / `"pulse"`), preserving `prev` and layouts (B04).
 pub fn switch_profile(profile_id: &str) -> io::Result<Profile> {
     let d = dir().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "APPDATA"))?;
-    let id = profile_id.trim();
-    if !is_safe_id(id) { return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid profile_id")); }
-    let existing = load_in(&d);
-    let prev = if existing.enabled && existing.prev.is_some() { existing.prev } else { Some(capture_snapshot()) };
-    let widgets = load_profile_widgets(&d, id);
-    let next = Profile {
-        schema_version: SCHEMA_VERSION, enabled: true, profile_id: id.to_string(),
-        clock_widget: existing.clock_widget, prev, revision: existing.revision + 1, widgets,
-    };
-    save_in(&d, &next)?;
+    let next = profiles::switch_profile_in(&d, profile_id, Some(capture_snapshot()))?;
     update_cache(&next);
     broadcast();
     Ok(next)
@@ -188,7 +190,8 @@ fn commit_draft_in(d: &Path, draft: &Profile) -> io::Result<Profile> {
     if !is_safe_id(&draft.profile_id) { return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid profile_id")); }
     let cur = load_in(d);
     if draft.revision != cur.revision { return Err(io::Error::other("profile revision conflict")); }
-    validate_no_overlap(&draft.widgets).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    stacks::validate_stacks(&draft.stacks, &draft.widgets).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    stacks::validate_no_overlap_with_stacks(&draft.widgets, &draft.stacks).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     for w in &draft.widgets {
         if !w.asset_id.is_empty() && !assets::is_safe_asset_id(&w.asset_id) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "unsafe asset_id"));

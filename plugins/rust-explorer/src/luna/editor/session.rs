@@ -1,6 +1,6 @@
 //! Transactional edit-mode session owning `DraftEditor`, drag-and-drop, keyboard nav, and atomic save.
 #![allow(unsafe_op_in_unsafe_fn)]
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::HashMap, time::Instant};
 use winrust_common::{
     luna::{self, Anchor, Profile, WidgetInstance, WidgetKind, grid::{DraftEditor, EditOverlay, MoveOutcome}},
     t, tf,
@@ -13,21 +13,32 @@ use windows_sys::Win32::{
     },
 };
 
-use super::{drag_guide, gallery, popover, session_math::{EscAction, drag_guide_data, exceeds_drag_threshold, hit_grid_slot, place_slots, resolve_esc, slot_rect}, topbar, ui_util};
+use super::{drag_guide, gallery, popover, session_math::{EscAction, STACK_HOLD_MS, drag_guide_data, exceeds_drag_threshold, find_stack_target, hit_grid_slot, place_slots, resolve_esc, slot_rect}, topbar, ui_util};
 pub(crate) use super::session_math::place_error_text;
 
-#[derive(Clone, Debug)]
-struct DragState { widget_id: String, start_x: i32, start_y: i32, started: bool, w: u8, h: u8 }
-struct SessionState { desktop_hwnd: HWND, draft: DraftEditor, overlay: EditOverlay, drag: Option<DragState>, error: Option<String> }
+#[derive(Clone)]
+struct DragState { widget_id: String, start_x: i32, start_y: i32, started: bool, w: u8, h: u8, stack_hover: Option<(String, Instant)>, last_pt: POINT }
+struct SessionState { desktop_hwnd: HWND, draft: DraftEditor, overlay: EditOverlay, drag: Option<DragState>, error: Option<String>, pending_custom: HashMap<String, (String, String)> }
 thread_local! { static SESSION: RefCell<Option<SessionState>> = const { RefCell::new(None) }; }
+
+fn apply_pending_custom(p: &mut Profile, meta: &HashMap<String, (String, String)>) {
+    if meta.is_empty() { return; }
+    for w in &mut p.widgets {
+        if w.kind == WidgetKind::Custom {
+            if let Some((cid, title)) = meta.get(&w.id) { w.content_id = cid.clone(); w.title = title.clone(); }
+        }
+    }
+}
 
 pub(crate) fn is_active() -> bool { SESSION.with_borrow(|s| s.is_some()) }
 pub(crate) fn is_dirty() -> bool { SESSION.with_borrow(|s| s.as_ref().is_some_and(|st| st.draft.is_dirty())) }
 pub(crate) fn last_error() -> Option<String> { SESSION.with_borrow(|s| s.as_ref().and_then(|st| st.error.clone())) }
 pub(crate) fn overlay() -> Option<EditOverlay> { SESSION.with_borrow(|s| s.as_ref().map(|st| st.overlay.clone())) }
-pub(crate) fn draft_profile() -> Option<Profile> { SESSION.with_borrow(|s| s.as_ref().map(|st| st.draft.profile().clone())) }
+pub(crate) fn draft_profile() -> Option<Profile> {
+    SESSION.with_borrow(|s| s.as_ref().map(|st| { let mut p = st.draft.profile().clone(); apply_pending_custom(&mut p, &st.pending_custom); p }))
+}
 pub(crate) fn desktop_hwnd() -> HWND { SESSION.with_borrow(|s| s.as_ref().map_or(std::ptr::null_mut(), |st| st.desktop_hwnd)) }
-pub(crate) fn find_widget(id: &str) -> Option<WidgetInstance> { SESSION.with_borrow(|s| s.as_ref()?.draft.profile().widgets.iter().find(|w| w.id == id).cloned()) }
+pub(crate) fn find_widget(id: &str) -> Option<WidgetInstance> { draft_profile()?.widgets.into_iter().find(|w| w.id == id) }
 
 pub(crate) fn set_error(msg: Option<String>) {
     SESSION.with_borrow_mut(|s| if let Some(st) = s.as_mut() { st.error = msg; });
@@ -51,7 +62,7 @@ pub(crate) fn enter_edit(h: HWND) {
     if !crate::desk() || h.is_null() { return; }
     if is_active() { topbar::show(h); return; }
     let profile = luna::load();
-    SESSION.with_borrow_mut(|s| *s = Some(SessionState { desktop_hwnd: h, draft: DraftEditor::enter(&profile), overlay: EditOverlay::default(), drag: None, error: None }));
+    SESSION.with_borrow_mut(|s| *s = Some(SessionState { desktop_hwnd: h, draft: DraftEditor::enter(&profile), overlay: EditOverlay::default(), drag: None, error: None, pending_custom: HashMap::new() }));
     luna::broadcast_cmd_lp(luna::CMD_EDIT_STATE, 1);
     topbar::show(h);
     super::super::sync(h);
@@ -92,7 +103,7 @@ pub(crate) fn on_pointer_down(h: HWND, widget_id: &str, pt: POINT) {
         let st = s.as_mut()?;
         let w = st.draft.profile().widgets.iter().find(|w| w.id == widget_id)?;
         st.overlay.selected_id = Some(widget_id.to_string());
-        st.drag = Some(DragState { widget_id: widget_id.to_string(), start_x: pt.x, start_y: pt.y, started: false, w: w.w, h: w.h });
+        st.drag = Some(DragState { widget_id: widget_id.to_string(), start_x: pt.x, start_y: pt.y, started: false, w: w.w, h: w.h, stack_hover: None, last_pt: pt });
         Some(())
     });
     if changed.is_some() { notify_ui(); }
@@ -109,15 +120,41 @@ pub(crate) fn on_pointer_move(pt: POINT) {
             if !exceeds_drag_threshold(pt.x - d.start_x, pt.y - d.start_y, sys_x, sys_y, min_5) { return None; }
             d.started = true;
         }
-        let (mut ov, origin, preview) = drag_guide_data(st.draft.profile(), &d.widget_id, mon, dpi, pt.x, pt.y, d.w, d.h)?;
+        d.last_pt = pt;
+        let (mut ov, origin, mut preview) = drag_guide_data(st.draft.profile(), &d.widget_id, mon, dpi, pt.x, pt.y, d.w, d.h)?;
+        let mut stack_label = None;
+        let mut arm_timer = false;
+        if let Some((tid, trect)) = find_stack_target(st.draft.profile(), &d.widget_id, d.w, d.h, mon, dpi, pt.x, pt.y) {
+            let now = Instant::now();
+            match d.stack_hover.as_ref() {
+                Some((prev, at)) if prev == &tid => {
+                    if now.duration_since(*at).as_millis() as u64 >= STACK_HOLD_MS {
+                        stack_label = Some(t!("Сложить", "Stack", tw: "堆疊").to_string());
+                        preview = Some((trect, true));
+                        ov.forbidden = false;
+                    }
+                }
+                _ => {
+                    d.stack_hover = Some((tid, now));
+                    arm_timer = true;
+                }
+            }
+        } else {
+            d.stack_hover = None;
+        }
         ov.active_page = st.overlay.active_page;
         st.overlay = ov;
-        Some((st.desktop_hwnd, origin, preview))
+        Some((st.desktop_hwnd, origin, preview, stack_label, arm_timer))
     });
-    if let Some((desk, origin, preview)) = guide_info {
-        drag_guide::show_drag(desk, mon, dpi, origin, preview);
+    if let Some((desk, origin, preview, stack_label, arm_timer)) = guide_info {
+        drag_guide::show_drag(desk, mon, dpi, origin, preview, stack_label, arm_timer);
         if !desk.is_null() { super::super::sync(desk); }
     }
+}
+
+pub(super) fn on_stack_hold_tick() {
+    let pt = SESSION.with_borrow(|s| s.as_ref()?.drag.as_ref().filter(|d| d.started).map(|d| d.last_pt));
+    if let Some(p) = pt { on_pointer_move(p); }
 }
 
 fn clear_drag() -> Option<DragState> {
@@ -134,7 +171,19 @@ pub(crate) fn on_pointer_up(pt: POINT) {
     let Some(drag) = clear_drag() else { return; };
     let (mon, dpi) = ui_util::primary_monitor();
     if drag.started {
-        if let Some((a, c, r)) = hit_grid_slot(mon, dpi, pt.x, pt.y, drag.w, drag.h) {
+        let stack_drop = drag.stack_hover.as_ref().and_then(|(tid, at)| {
+            (at.elapsed().as_millis() as u64 >= STACK_HOLD_MS).then(|| tid.clone())
+        });
+        if let Some(target_id) = stack_drop {
+            SESSION.with_borrow_mut(|s| {
+                let Some(st) = s.as_mut() else { return; };
+                if let Err(e) = st.draft.stack_widgets(&drag.widget_id, &target_id) {
+                    st.error = Some(place_error_text(e).into());
+                } else {
+                    st.overlay.selected_id = Some(drag.widget_id.clone());
+                }
+            });
+        } else if let Some((a, c, r)) = hit_grid_slot(mon, dpi, pt.x, pt.y, drag.w, drag.h) {
             let blocked = SESSION.with_borrow_mut(|s| {
                 let st = s.as_mut()?;
                 let b = st.draft.move_or_swap(&drag.widget_id, a, c, r) == MoveOutcome::Blocked;
@@ -189,6 +238,13 @@ pub(crate) fn add_widget(kind: WidgetKind, w: u8, h: u8) -> Result<String, Strin
         Some(Err(e)) => { let msg = place_error_text(e).to_string(); set_error(Some(msg.clone())); Err(msg) }
         None => Err(t!("Режим правки не активен.", "Edit mode isn't active.", tw: "編輯模式尚未啟用。").into()),
     }
+}
+
+pub(crate) fn add_custom_widget(template_id: &str, title: &str, w: u8, h: u8) -> Result<String, String> {
+    let id = add_widget(WidgetKind::Custom, w, h)?;
+    SESSION.with_borrow_mut(|s| { if let Some(st) = s.as_mut() { st.pending_custom.insert(id.clone(), (template_id.to_string(), title.to_string())); } });
+    notify_ui();
+    Ok(id)
 }
 
 pub(crate) fn on_key(vk: u32, shift: bool, ctrl: bool) -> bool {

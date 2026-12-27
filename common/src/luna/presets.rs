@@ -3,18 +3,21 @@ use super::schema_widget::{Anchor, WidgetInstance, WidgetKind};
 
 pub const LUNA05_ACCENT: u32 = 0xFFBF39;
 pub const AURORA_ACCENT: u32 = 0x8BE6D3;
+pub const PULSE_ACCENT: u32 = 0xFF625D;
 
 pub fn preset_accent(profile_id: &str) -> u32 {
     match profile_id.trim() {
         "aurora" => AURORA_ACCENT,
+        "pulse" => PULSE_ACCENT,
         _ => LUNA05_ACCENT,
     }
 }
 
-/// Returns the preset widget list for `"luna05"` (11 widgets) or `"aurora"` (5 widgets).
+/// Returns the preset widget list for `"luna05"` (11), `"aurora"` (5), or `"pulse"` (3).
 pub fn preset_widgets(profile_id: &str) -> Vec<WidgetInstance> {
     match profile_id.trim() {
         "aurora" => aurora_widgets(),
+        "pulse" => pulse_widgets(),
         _ => luna05_widgets(),
     }
 }
@@ -46,6 +49,16 @@ fn aurora_widgets() -> Vec<WidgetInstance> {
         WidgetInstance::new("track", WidgetKind::NowPlaying, Anchor::Left, 0, 1, 2, 1),
         WidgetInstance::new("watch", WidgetKind::AnalogClock, Anchor::Right, 1, 0, 1, 1),
         WidgetInstance::new("disc", WidgetKind::RecordPlayer, Anchor::Right, 0, 1, 2, 2),
+    ]
+}
+
+fn pulse_widgets() -> Vec<WidgetInstance> {
+    let mut focus = WidgetInstance::new("focus", WidgetKind::Timer, Anchor::Left, 1, 0, 1, 1);
+    focus.content_id = "timer-focus".into();
+    vec![
+        WidgetInstance::new("cover", WidgetKind::Cover, Anchor::Left, 0, 0, 1, 1),
+        focus,
+        WidgetInstance::new("player", WidgetKind::NowPlaying, Anchor::Left, 0, 1, 2, 1),
     ]
 }
 
@@ -86,6 +99,12 @@ mod tests {
         assert_eq!(preset_accent("luna05"), 0xFFBF39);
         assert_eq!(preset_widgets("aurora").len(), 5);
         assert_eq!(preset_accent("aurora"), 0x8BE6D3);
+        let pulse = preset_widgets("pulse");
+        assert_eq!(pulse.len(), 3);
+        assert_eq!(preset_accent("pulse"), 0xFF625D);
+        assert_eq!((pulse[0].id.as_str(), pulse[0].kind, pulse[0].col, pulse[0].row), ("cover", WidgetKind::Cover, 0, 0));
+        assert_eq!((pulse[1].id.as_str(), pulse[1].kind, pulse[1].content_id.as_str()), ("focus", WidgetKind::Timer, "timer-focus"));
+        assert_eq!((pulse[2].id.as_str(), pulse[2].kind, pulse[2].w, pulse[2].h), ("player", WidgetKind::NowPlaying, 2, 1));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Contextual widget edit popover (`RxLunaPopover`): sizes, photo/crop, weather city, hide, delete.
 #![allow(unsafe_op_in_unsafe_fn)]
 use std::{cell::RefCell, ptr, sync::atomic::{AtomicBool, Ordering::Relaxed}};
-use winrust_common::{luna::{WidgetInstance, WidgetKind, tokens}, t};
+use winrust_common::{luna::{StackSelect, WidgetInstance, WidgetKind, stacks, tokens}, t, tf};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::{Gdi::ScreenToClient, GdiPlus::{StringAlignmentCenter, StringAlignmentNear}},
@@ -20,7 +20,10 @@ const POP_W_DIP: i32 = 224;
 const ROW_H_DIP: i32 = 34;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Action { Size(u8, u8), Move, PickPhoto, CropPhoto, WeatherCity, Hide, Delete }
+enum Action {
+    Size(u8, u8), Move, PickPhoto, CropPhoto, WeatherCity, Hide, Delete,
+    StackStep(String, isize), StackReorder(String, isize), StackExtract,
+}
 struct HitItem { rect: RECT, label: String, active: bool, danger: bool, action: Action }
 struct PopState {
     hwnd: HWND, owner: HWND, widget_id: String, dpi: u32, w: i32, h: i32,
@@ -53,6 +56,15 @@ fn build_items(w: &WidgetInstance, width: i32, dpi: u32) -> (Vec<HitItem>, i32) 
         if !w.asset_id.is_empty() { push_row(t!("Кадрировать…", "Crop photo…", tw: "裁切照片…"), false, Action::CropPhoto); }
     }
     if w.kind == WidgetKind::Forecast { push_row(t!("Город погоды…", "Weather city…", tw: "天氣城市…"), false, Action::WeatherCity); }
+    if let Some(grp) = session::draft_profile().and_then(|p| stacks::stack_of(&p.stacks, &w.id).cloned()) {
+        let pos = grp.ordered_ids.iter().position(|m| m == &grp.active_id).unwrap_or(0) + 1;
+        let len = grp.ordered_ids.len();
+        push_row(&tf!("Следующий в стеке ({}/{})", "Next in stack ({}/{})", tw: "堆疊下一個 ({}/{})", pos, len), false, Action::StackStep(grp.id.clone(), 1));
+        push_row(t!("Предыдущий в стеке", "Previous in stack", tw: "堆疊上一個"), false, Action::StackStep(grp.id.clone(), -1));
+        push_row(t!("Выше в стеке", "Move up in stack", tw: "在堆疊中上移"), false, Action::StackReorder(grp.id.clone(), -1));
+        push_row(t!("Ниже в стеке", "Move down in stack", tw: "在堆疊中下移"), false, Action::StackReorder(grp.id.clone(), 1));
+        push_row(t!("Извлечь из стека", "Extract from stack", tw: "從堆疊取出"), false, Action::StackExtract);
+    }
     push_row(t!("Переместить", "Move", tw: "移動"), false, Action::Move);
     push_row(t!("Скрыть", "Hide", tw: "隱藏"), false, Action::Hide);
     push_row(t!("Удалить", "Delete", tw: "刪除"), true, Action::Delete);
@@ -97,6 +109,21 @@ fn execute_action(owner: HWND, widget_id: &str, action: Action) {
         },
         Action::CropPhoto => dialogs::open_crop_dialog(owner, widget_id),
         Action::WeatherCity => dialogs::open_city_dialog(owner),
+        Action::StackStep(sid, delta) => {
+            if let Some(Err(e)) = session::mutate_draft(|d| d.stack_select(&sid, StackSelect::Step(delta))) {
+                session::set_error(Some(session::place_error_text(e).into()));
+            }
+        }
+        Action::StackReorder(sid, delta) => {
+            if let Some(Err(e)) = session::mutate_draft(|d| d.stack_reorder(&sid, widget_id, delta)) {
+                session::set_error(Some(session::place_error_text(e).into()));
+            }
+        }
+        Action::StackExtract => {
+            if let Some(Err(e)) = session::mutate_draft(|d| d.stack_extract(widget_id, None)) {
+                session::set_error(Some(session::place_error_text(e).into()));
+            }
+        }
         Action::Hide => { let _ = session::mutate_draft(|d| d.set_visible(widget_id, false)); }
         Action::Delete => {
             if session::find_widget(widget_id).is_some_and(|w| has_user_content(&w)) {

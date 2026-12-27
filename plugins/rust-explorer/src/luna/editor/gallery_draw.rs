@@ -31,6 +31,13 @@ pub(super) unsafe fn paint_gallery(st: &mut GalState, dc: HDC) {
         GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
         GdipSetTextRenderingHint(g, TextRenderingHintAntiAliasGridFit);
         let (face, pad, mut cx, cat_y) = (ui_util::ui_face(), sc(16), sc(16), sc(54));
+        let br = st.builder_rect;
+        let (bhov, bdown) = (st.hover == GHit::Builder, st.pressed == GHit::Builder);
+        ui_util::fill_round_rect(
+            g, br.left as f32, br.top as f32, (br.right - br.left) as f32, (br.bottom - br.top) as f32, sc(8) as f32,
+            tokens::argb(tokens::ACCENT, if bdown { 195 } else if bhov { 230 } else { 255 }), 0, 0.0,
+        );
+        ui_util::draw_text_gp(g, t!("Конструктор…", "Builder…", tw: "建構器…"), br, &face, sc(12) as f32, true, tokens::argb(tokens::ON_ACCENT, 255), StringAlignmentCenter);
         for c in Category::ALL {
             let lbl = c.label();
             let cw = sc(24) + (lbl.chars().count() as i32 * sc(7)).max(sc(42));

@@ -2,6 +2,13 @@
 use super::assets::is_safe_asset_id;
 use super::schema::Profile;
 use super::schema_widget::{Anchor, WidgetInstance, WidgetKind};
+use super::stacks::{self, StackGroup};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StackSelect<'a> {
+    Active(&'a str),
+    Step(isize),
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EditOverlay {
@@ -31,8 +38,8 @@ pub enum PlaceError {
 pub struct DraftEditor {
     base: Profile,
     draft: Profile,
-    undo_stack: Vec<Vec<WidgetInstance>>,
-    redo_stack: Vec<Vec<WidgetInstance>>,
+    undo_stack: Vec<(Vec<WidgetInstance>, Vec<StackGroup>)>,
+    redo_stack: Vec<(Vec<WidgetInstance>, Vec<StackGroup>)>,
 }
 
 impl DraftEditor {
@@ -42,10 +49,10 @@ impl DraftEditor {
 
     pub fn profile(&self) -> &Profile { &self.draft }
 
-    pub fn is_dirty(&self) -> bool { self.draft.widgets != self.base.widgets }
+    pub fn is_dirty(&self) -> bool { self.draft.widgets != self.base.widgets || self.draft.stacks != self.base.stacks }
 
     fn push_undo(&mut self) {
-        self.undo_stack.push(self.draft.widgets.clone());
+        self.undo_stack.push((self.draft.widgets.clone(), self.draft.stacks.clone()));
         self.redo_stack.clear();
     }
 
@@ -56,6 +63,7 @@ impl DraftEditor {
     fn overlaps_any(&self, candidate: &WidgetInstance, ignore_a: usize, ignore_b: Option<usize>) -> bool {
         self.draft.widgets.iter().enumerate().any(|(i, other)| {
             i != ignore_a && Some(i) != ignore_b && other.visible && candidate.overlaps(other)
+                && !stacks::same_stack(&self.draft.stacks, &candidate.id, &other.id)
         })
     }
 
@@ -74,13 +82,18 @@ impl DraftEditor {
             return MoveOutcome::Moved;
         }
         let hits: Vec<usize> = self.draft.widgets.iter().enumerate()
-            .filter(|&(i, w)| i != idx && w.visible && target.overlaps(w))
+            .filter(|&(i, w)| i != idx && w.visible && target.overlaps(w) && !stacks::same_stack(&self.draft.stacks, &target.id, &w.id))
             .map(|(i, _)| i)
             .collect();
+        let moved_stack = stacks::stack_of(&self.draft.stacks, &old.id).cloned();
         match hits.as_slice() {
             [] => {
                 self.push_undo();
-                self.draft.widgets[idx] = target;
+                if let Some(st) = moved_stack {
+                    stacks::move_stack_members(&mut self.draft.widgets, &st, anchor, col, row);
+                } else {
+                    self.draft.widgets[idx] = target;
+                }
                 MoveOutcome::Moved
             }
             &[other_idx] => {
@@ -97,7 +110,11 @@ impl DraftEditor {
                 }
                 let swapped_id = moved_other.id.clone();
                 self.push_undo();
-                self.draft.widgets[idx] = target;
+                if let Some(st) = moved_stack {
+                    stacks::move_stack_members(&mut self.draft.widgets, &st, anchor, col, row);
+                } else {
+                    self.draft.widgets[idx] = target;
+                }
                 self.draft.widgets[other_idx] = moved_other;
                 MoveOutcome::Swapped(swapped_id)
             }
@@ -205,7 +222,42 @@ impl DraftEditor {
         let Some(idx) = self.find_idx(id) else { return false; };
         self.push_undo();
         self.draft.widgets.remove(idx);
+        if let Some(s_idx) = self.draft.stacks.iter().position(|s| s.ordered_ids.iter().any(|m| m == id)) {
+            stacks::detach_from_stack(&mut self.draft.stacks, s_idx, id);
+        }
         true
+    }
+
+    pub fn stack_widgets(&mut self, drag_id: &str, target_id: &str) -> Result<String, PlaceError> {
+        let mut probe = self.draft.clone();
+        let id = stacks::stack_widgets(&mut probe, drag_id, target_id)?;
+        self.push_undo();
+        self.draft = probe;
+        Ok(id)
+    }
+
+    pub fn stack_select(&mut self, stack_id: &str, sel: StackSelect<'_>) -> Result<String, PlaceError> {
+        let mut probe = self.draft.clone();
+        let active = stacks::stack_select(&mut probe, stack_id, sel)?;
+        self.push_undo();
+        self.draft = probe;
+        Ok(active)
+    }
+
+    pub fn stack_reorder(&mut self, stack_id: &str, member_id: &str, delta: isize) -> Result<(), PlaceError> {
+        let mut probe = self.draft.clone();
+        stacks::stack_reorder(&mut probe, stack_id, member_id, delta)?;
+        self.push_undo();
+        self.draft = probe;
+        Ok(())
+    }
+
+    pub fn stack_extract(&mut self, member_id: &str, target_slot: Option<(Anchor, u8, u8)>) -> Result<(Anchor, u8, u8), PlaceError> {
+        let mut probe = self.draft.clone();
+        let slot = stacks::stack_extract(&mut probe, member_id, target_slot)?;
+        self.push_undo();
+        self.draft = probe;
+        Ok(slot)
     }
 
     pub fn set_photo(&mut self, id: &str, asset_id: &str, crop_x: u8, crop_y: u8, zoom: u16) -> Result<(), PlaceError> {
@@ -221,16 +273,18 @@ impl DraftEditor {
     }
 
     pub fn undo(&mut self) -> bool {
-        let Some(prev) = self.undo_stack.pop() else { return false; };
-        self.redo_stack.push(self.draft.widgets.clone());
-        self.draft.widgets = prev;
+        let Some((w, s)) = self.undo_stack.pop() else { return false; };
+        self.redo_stack.push((self.draft.widgets.clone(), self.draft.stacks.clone()));
+        self.draft.widgets = w;
+        self.draft.stacks = s;
         true
     }
 
     pub fn redo(&mut self) -> bool {
-        let Some(next) = self.redo_stack.pop() else { return false; };
-        self.undo_stack.push(self.draft.widgets.clone());
-        self.draft.widgets = next;
+        let Some((w, s)) = self.redo_stack.pop() else { return false; };
+        self.undo_stack.push((self.draft.widgets.clone(), self.draft.stacks.clone()));
+        self.draft.widgets = w;
+        self.draft.stacks = s;
         true
     }
 }
@@ -302,5 +356,43 @@ mod tests {
         let a = ed.profile().widgets.iter().find(|w| w.id == "angel").unwrap();
         assert_eq!((a.asset_id.as_str(), a.crop_x, a.crop_y, a.zoom, a.w, a.h), ("abc123.jpg", 20, 80, 175, 2, 2));
         assert_eq!(ed.set_photo("angel", "../bad.jpg", 50, 50, 100), Err(PlaceError::InvalidSize));
+    }
+
+    #[test]
+    fn b12_stack_merge_select_reorder_extract_dissolve_max8_and_no_nesting() {
+        let mut p = Profile { enabled: true, widgets: Vec::new(), ..Profile::default() };
+        for i in 0..9 {
+            p.widgets.push(WidgetInstance::new(&format!("p{i}"), WidgetKind::Photo, Anchor::Left, (i % 3) as u8, (i / 3) as u8, 1, 1));
+        }
+        p.widgets.push(WidgetInstance::new("other", WidgetKind::Photo, Anchor::Right, 0, 0, 1, 1));
+        let mut ed = DraftEditor::enter(&p);
+        let sid = ed.stack_widgets("p1", "p0").unwrap();
+        assert_eq!(ed.profile().stacks.len(), 1);
+        assert_eq!(ed.profile().stacks[0].active_id, "p1");
+        // Overlapping members of same stack pass validation.
+        assert!(stacks::validate_stacks(&ed.profile().stacks, &ed.profile().widgets).is_ok());
+        assert!(stacks::validate_no_overlap_with_stacks(&ed.profile().widgets, &ed.profile().stacks).is_ok());
+        // Select by step and by explicit id.
+        assert_eq!(ed.stack_select(&sid, StackSelect::Step(1)).unwrap(), "p0");
+        assert_eq!(ed.stack_select(&sid, StackSelect::Active("p1")).unwrap(), "p1");
+        // Reorder member.
+        ed.stack_reorder(&sid, "p1", -1).unwrap();
+        assert_eq!(ed.profile().stacks[0].ordered_ids, vec!["p1", "p0"]);
+        // Round-trip stack serialization.
+        let txt = crate::luna::format_profile(ed.profile());
+        assert!(txt.contains("st.0.id=") && txt.contains("st.0.members=p1,p0"));
+        assert_eq!(crate::luna::parse_profile(&txt).unwrap(), *ed.profile());
+        // Extract auto-dissolves stack when <= 1 remains.
+        let slot = ed.stack_extract("p1", Some((Anchor::Right, 1, 0))).unwrap();
+        assert_eq!(slot, (Anchor::Right, 1, 0));
+        assert!(ed.profile().stacks.is_empty());
+        // Fill up to max 8 members; 9th rejected.
+        let sid2 = ed.stack_widgets("p1", "p0").unwrap();
+        for i in 2..8 { ed.stack_widgets(&format!("p{i}"), "p0").unwrap(); }
+        assert_eq!(ed.profile().stacks[0].ordered_ids.len(), 8);
+        assert_eq!(ed.stack_widgets("p8", "p0"), Err(PlaceError::Collision));
+        // Reject nesting stack into another widget.
+        assert_eq!(ed.stack_widgets("p0", "other"), Err(PlaceError::Collision));
+        assert_eq!(ed.stack_select(&sid2, StackSelect::Step(0)).unwrap(), ed.profile().stacks[0].active_id);
     }
 }

@@ -1,6 +1,6 @@
 //! Shared runtime state, hit-target definitions, debounced notes saving, and timer persistence (B07–B09).
 use std::{cell::RefCell, collections::HashMap, time::{Duration, Instant}};
-use winrust_common::luna::store::{TimerState, load_timers, save_timers};
+use winrust_common::luna::{builder::LayerAction, store::{TimerState, load_timers, save_timers}};
 use windows_sys::Win32::Foundation::RECT;
 use super::{super::data::{calendar, weather}, state_notes::NoteState};
 
@@ -32,6 +32,9 @@ pub(crate) enum HitAction {
     LyricsSourceToggle,
     LyricsSeek(i64),
     LyricsResumeAuto,
+    StackStep(isize),
+    StackSelect(String),
+    CustomAction(LayerAction),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -82,6 +85,7 @@ pub(crate) struct WidgetState {
     pub hits: HashMap<String, Vec<HitRegion>>,
     pub note_input_rects: HashMap<String, RECT>,
     pub note_row_rects: HashMap<String, Vec<(u64, RECT)>>,
+    pub stack_rects: HashMap<String, RECT>,
     pub lyrics_scroll: HashMap<String, LyricsScroll>,
     pub active_page: u8,
     pub compact: bool,
@@ -102,6 +106,7 @@ impl WidgetState {
             hits: HashMap::new(),
             note_input_rects: HashMap::new(),
             note_row_rects: HashMap::new(),
+            stack_rects: HashMap::new(),
             lyrics_scroll: HashMap::new(),
             active_page: 0,
             compact: false,

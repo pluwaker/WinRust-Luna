@@ -1,9 +1,47 @@
 //! Pure grid hit-test, drag threshold, layered Esc resolution, and error copy for Luna edit mode.
 use winrust_common::{
-    luna::{Anchor, GRID_ROWS, Profile, WidgetInstance, grid::{DraftEditor, MoveOutcome, PlaceError}, layout},
+    luna::{Anchor, GRID_ROWS, MAX_STACK_MEMBERS, Profile, WidgetInstance, grid::{DraftEditor, MoveOutcome, PlaceError}, layout, stacks},
     t,
 };
 use windows_sys::Win32::Foundation::RECT;
+
+pub(super) const STACK_HOLD_MS: u64 = 450;
+
+pub(super) fn is_stack_center_hit(r: RECT, sx: i32, sy: i32) -> bool {
+    let w = (r.right - r.left).max(1);
+    let h = (r.bottom - r.top).max(1);
+    let mx = w / 5; // 20% inset on each edge -> central 60%
+    let my = h / 5;
+    sx >= r.left + mx && sx <= r.right - mx && sy >= r.top + my && sy <= r.bottom - my
+}
+
+pub(super) fn find_stack_target(
+    profile: &Profile,
+    drag_id: &str,
+    drag_w: u8,
+    drag_h: u8,
+    mon: [i32; 4],
+    dpi: u32,
+    sx: i32,
+    sy: i32,
+) -> Option<(String, RECT)> {
+    // Reject stacking if the dragged widget is already inside a stack (no nesting).
+    if stacks::stack_of(&profile.stacks, drag_id).is_some() { return None; }
+    let drag_inst = profile.widgets.iter().find(|w| w.id == drag_id)?;
+    for w in &profile.widgets {
+        if w.id == drag_id || !w.visible || w.w != drag_w || w.h != drag_h { continue; }
+        if !stacks::is_widget_active_in_stack(&profile.stacks, &w.id) { continue; }
+        if !drag_inst.kind.allowed_sizes().contains(&(w.w, w.h)) { continue; }
+        if stacks::stack_of(&profile.stacks, &w.id).is_some_and(|s| s.ordered_ids.len() >= MAX_STACK_MEMBERS) {
+            continue;
+        }
+        let r = slot_rect(mon, dpi, w, w.anchor, w.col, w.row);
+        if is_stack_center_hit(r, sx, sy) {
+            return Some((w.id.clone(), r));
+        }
+    }
+    None
+}
 
 pub(super) fn slot_rect(mon: [i32; 4], dpi: u32, w: &WidgetInstance, anchor: Anchor, col: u8, row: u8) -> RECT {
     let mut probe = w.clone();
@@ -126,5 +164,28 @@ mod tests {
     fn hit_grid_slot_maps_left_and_right_sides_at_1080p() {
         assert_eq!(hit_grid_slot([0, 0, 1920, 1080], 96, 40, 120, 1, 1), Some((Anchor::Left, 0, 0)));
         assert_eq!(hit_grid_slot([0, 0, 1920, 1080], 96, 1750, 300, 1, 1), Some((Anchor::Right, 1, 1)));
+    }
+
+    #[test]
+    fn stack_center_hit_checks_central_60_percent_and_same_size() {
+        let r = RECT { left: 100, top: 100, right: 200, bottom: 200 };
+        assert!(is_stack_center_hit(r, 150, 150));
+        assert!(is_stack_center_hit(r, 120, 120));
+        assert!(is_stack_center_hit(r, 180, 180));
+        assert!(!is_stack_center_hit(r, 110, 150));
+        assert!(!is_stack_center_hit(r, 190, 150));
+        assert!(!is_stack_center_hit(r, 150, 110));
+        assert!(!is_stack_center_hit(r, 150, 190));
+
+        let mut p = Profile::default();
+        p.widgets.push(WidgetInstance::new("a", winrust_common::luna::WidgetKind::Photo, Anchor::Left, 0, 0, 1, 1));
+        p.widgets.push(WidgetInstance::new("b", winrust_common::luna::WidgetKind::Photo, Anchor::Left, 1, 0, 1, 1));
+        p.widgets.push(WidgetInstance::new("c", winrust_common::luna::WidgetKind::Photo, Anchor::Left, 0, 1, 2, 1));
+        let mon = [0, 0, 1920, 1080];
+        let br = slot_rect(mon, 96, &p.widgets[1], Anchor::Left, 1, 0);
+        let hit = find_stack_target(&p, "a", 1, 1, mon, 96, (br.left + br.right) / 2, (br.top + br.bottom) / 2);
+        assert_eq!(hit.map(|(id, _)| id), Some("b".into()));
+        let cr = slot_rect(mon, 96, &p.widgets[2], Anchor::Left, 0, 1);
+        assert!(find_stack_target(&p, "a", 1, 1, mon, 96, (cr.left + cr.right) / 2, (cr.top + cr.bottom) / 2).is_none());
     }
 }

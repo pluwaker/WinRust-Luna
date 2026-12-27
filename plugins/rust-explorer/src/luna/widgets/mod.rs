@@ -5,21 +5,26 @@ mod host_counters;
 mod host_input;
 mod host_notes;
 mod host_paint;
+mod host_stack;
 mod host_tip;
 mod host_wnd;
 mod render_a;
 mod render_b;
+mod render_custom;
 mod render_lyrics;
+mod render_m5;
 mod render_media;
 mod render_notes;
 mod render_weather;
 mod render_weather_icons;
 mod state;
 mod state_notes;
-mod surface;
+pub(crate) mod surface;
 mod surface_text;
 #[cfg(test)]
 mod snapshot_test;
+#[cfg(test)]
+mod snapshot_m5_test;
 
 #[allow(unused_imports)]
 pub(crate) use host::{
@@ -30,4 +35,4 @@ pub(crate) use host::{
     set_weather_setup_handler, sync, widget_rect_for,
 };
 #[allow(unused_imports)]
-pub(crate) use host_wnd::is_fullscreen_cover;
+pub(crate) use host_wnd::{foreground_covers, is_fullscreen_cover, primary_monitor};

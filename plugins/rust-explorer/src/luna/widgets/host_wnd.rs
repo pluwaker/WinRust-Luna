@@ -33,7 +33,7 @@ pub(crate) fn is_fullscreen_cover(fg_class: &str, fg_rect: [i32; 4], mon: [i32; 
         && fg_rect[2] >= mon[2] - FS_TOLERANCE_PX && fg_rect[3] >= mon[3] - FS_TOLERANCE_PX
 }
 
-pub(super) unsafe fn foreground_covers(mon: [i32; 4]) -> bool {
+pub(crate) unsafe fn foreground_covers(mon: [i32; 4]) -> bool {
     let fg = GetForegroundWindow();
     if fg.is_null() || IsWindowVisible(fg) == 0 || IsIconic(fg) != 0 { return false; }
     let mut cls_buf = [0u16; 128];
@@ -44,7 +44,7 @@ pub(super) unsafe fn foreground_covers(mon: [i32; 4]) -> bool {
     is_fullscreen_cover(&String::from_utf16_lossy(&cls_buf[..n as usize]), [r.left, r.top, r.right, r.bottom], mon)
 }
 
-pub(super) fn primary_monitor() -> ([i32; 4], u32) {
+pub(crate) fn primary_monitor() -> ([i32; 4], u32) {
     unsafe {
         let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
         let mut mi: MONITORINFO = std::mem::zeroed();
@@ -158,7 +158,9 @@ unsafe extern "system" fn widget_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_MOUSEWHEEL => {
             if let Some((id, ..)) = find_info(h) {
                 let delta = ((wp >> 16) & 0xFFFF) as i16 as i32;
-                if on_mouse_wheel(h, &id, delta) { paint_widget(&id); }
+                let mut pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+                windows_sys::Win32::Graphics::Gdi::ScreenToClient(h, &mut pt);
+                if on_mouse_wheel(h, &id, delta, pt.x, pt.y) { paint_widget(&id); }
             }
             0
         }

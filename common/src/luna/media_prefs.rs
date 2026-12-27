@@ -7,11 +7,27 @@ use super::schema_widget::{escape_val, unescape_val};
 const PREFS_FILE: &str = "prefs.txt";
 pub const GRACE_MS: u64 = 1500;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MediaPrefs {
     pub pinned_app_id: String,
     pub trace_enabled: bool,
     pub top_gap_dip: u8,
+    pub dock_magnify: bool,
+    pub dock_magnify_pct: u8,
+    pub dock_gap_dip: u8,
+}
+
+impl Default for MediaPrefs {
+    fn default() -> Self {
+        Self {
+            pinned_app_id: String::new(),
+            trace_enabled: false,
+            top_gap_dip: 0,
+            dock_magnify: true,
+            dock_magnify_pct: 125,
+            dock_gap_dip: 14,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -122,6 +138,9 @@ pub fn load_media_prefs_in(d: &Path) -> MediaPrefs {
             "pinned_app_id" => p.pinned_app_id = unescape_val(v.trim()),
             "trace_enabled" => p.trace_enabled = v.trim() == "1" || v.trim() == "true",
             "top_gap_dip" => p.top_gap_dip = v.trim().parse::<u8>().unwrap_or(0).min(64),
+            "dock_magnify" => p.dock_magnify = v.trim() == "1" || v.trim() == "true",
+            "dock_magnify_pct" => p.dock_magnify_pct = v.trim().parse::<u8>().unwrap_or(125).clamp(100, 150),
+            "dock_gap_dip" => p.dock_gap_dip = v.trim().parse::<u8>().unwrap_or(14).min(24),
             _ => {}
         }
     }
@@ -130,10 +149,13 @@ pub fn load_media_prefs_in(d: &Path) -> MediaPrefs {
 
 pub fn save_media_prefs_in(d: &Path, prefs: &MediaPrefs) -> io::Result<()> {
     let text = format!(
-        "pinned_app_id={}\ntrace_enabled={}\ntop_gap_dip={}\n",
+        "pinned_app_id={}\ntrace_enabled={}\ntop_gap_dip={}\ndock_magnify={}\ndock_magnify_pct={}\ndock_gap_dip={}\n",
         escape_val(prefs.pinned_app_id.trim()),
         u8::from(prefs.trace_enabled),
         prefs.top_gap_dip.min(64),
+        u8::from(prefs.dock_magnify),
+        prefs.dock_magnify_pct.clamp(100, 150),
+        prefs.dock_gap_dip.min(24),
     );
     write_atomic_bytes(&d.join("media").join(PREFS_FILE), text.as_bytes())
 }
@@ -202,9 +224,16 @@ mod tests {
     fn media_prefs_round_trip_with_top_gap_dip() {
         let d = std::env::temp_dir().join(format!("winrust-luna-mprefs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        let p = MediaPrefs { pinned_app_id: "ru.yandex.desktop.music".into(), trace_enabled: true, top_gap_dip: 12 };
+        let p = MediaPrefs {
+            pinned_app_id: "ru.yandex.desktop.music".into(), trace_enabled: true, top_gap_dip: 12,
+            dock_magnify: false, dock_magnify_pct: 140, dock_gap_dip: 18,
+        };
         save_media_prefs_in(&d, &p).unwrap();
         assert_eq!(load_media_prefs_in(&d), p);
+        // Legacy prefs without dock_* keys get defaults.
+        std::fs::write(d.join("media").join(PREFS_FILE), "top_gap_dip=6\n").unwrap();
+        let legacy = load_media_prefs_in(&d);
+        assert_eq!((legacy.top_gap_dip, legacy.dock_magnify, legacy.dock_magnify_pct, legacy.dock_gap_dip), (6, true, 125, 14));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

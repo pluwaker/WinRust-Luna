@@ -11,6 +11,7 @@ mod session_math;
 pub(crate) mod topbar;
 mod ui_util;
 
+mod builder_dialog;
 mod city_dialog;
 mod crop_dialog;
 mod photo_picker;
