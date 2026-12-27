@@ -1,12 +1,13 @@
-//! Single-slot background WIC decoder for the active media cover image (square Fill crop, generation-guarded).
+//! Multi-size background WIC decoder for the active media cover image (square Fill crop, generation-guarded).
 #![allow(unsafe_op_in_unsafe_fn)]
 use std::{
     cell::RefCell,
+    collections::HashMap,
     path::Path,
     ptr,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicIsize, AtomicU64, Ordering::Relaxed},
         mpsc::{self, Receiver, Sender},
     },
 };
@@ -19,7 +20,15 @@ use windows::{
         System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
     },
 };
+use windows_sys::Win32::{Foundation::HWND, UI::WindowsAndMessaging::{PostMessageW, WM_APP}};
 use super::photo_cache::CachedPhoto;
+
+pub(crate) const WM_MEDIA_COVER_READY: u32 = WM_APP + 42;
+static NOTIFY_HWND: AtomicIsize = AtomicIsize::new(0);
+
+pub(crate) fn set_notify_hwnd(hwnd: isize) {
+    NOTIFY_HWND.store(hwnd, Relaxed);
+}
 
 #[derive(Clone, PartialEq, Eq)]
 struct CoverKey {
@@ -52,6 +61,10 @@ fn worker() -> &'static Worker {
                     .and_then(|p| decode_cover_file(&p, job.key.w, job.key.h));
                 if job.epoch != g.load(Relaxed) { continue; }
                 let _ = done_tx.send(Done { epoch: job.epoch, key: job.key, photo });
+                let h = NOTIFY_HWND.load(Relaxed);
+                if h != 0 {
+                    unsafe { PostMessageW(h as HWND, WM_MEDIA_COVER_READY, 0, 0); }
+                }
             }
         });
         Worker { tx: job_tx, rx: std::sync::Mutex::new(done_rx), epoch }
@@ -89,31 +102,79 @@ fn decode_cover_file(path: &Path, w: u32, h: u32) -> Option<CachedPhoto> {
     }
 }
 
-thread_local! {
-    static ACTIVE: RefCell<Option<(CoverKey, Option<CachedPhoto>, bool)>> = const { RefCell::new(None) };
+enum CoverSlot {
+    Loading,
+    Ready(Option<CachedPhoto>),
 }
 
-/// Returns the cached cover bitmap or enqueues a single background decode if `cover_file`/size changed.
+#[derive(Default)]
+struct CoverCache {
+    active_file: String,
+    epoch: u64,
+    slots: HashMap<(u32, u32), CoverSlot>,
+}
+
+enum LookupResult {
+    Hit(Option<CachedPhoto>),
+    Pending,
+    Enqueue(u64),
+}
+
+impl CoverCache {
+    fn lookup_or_begin(&mut self, cover_file: &str, w: u32, h: u32, bump_epoch: impl FnOnce() -> u64) -> LookupResult {
+        if self.active_file != cover_file {
+            self.epoch = bump_epoch();
+            self.active_file = cover_file.to_string();
+            self.slots.clear();
+        }
+        match self.slots.get(&(w, h)) {
+            Some(CoverSlot::Ready(photo)) => LookupResult::Hit(photo.clone()),
+            Some(CoverSlot::Loading) => LookupResult::Pending,
+            None => {
+                self.slots.insert((w, h), CoverSlot::Loading);
+                LookupResult::Enqueue(self.epoch)
+            }
+        }
+    }
+
+    fn store_done(&mut self, cover_file: &str, epoch: u64, w: u32, h: u32, photo: Option<CachedPhoto>) -> bool {
+        if self.active_file != cover_file || self.epoch != epoch { return false; }
+        self.slots.insert((w, h), CoverSlot::Ready(photo));
+        true
+    }
+
+    fn clear(&mut self) {
+        self.active_file.clear();
+        self.epoch = 0;
+        self.slots.clear();
+    }
+}
+
+thread_local! {
+    static CACHE: RefCell<CoverCache> = RefCell::new(CoverCache::default());
+}
+
+/// Returns the cached cover bitmap for `(cover_file, w, h)` or enqueues a background decode without evicting sibling sizes.
 pub(crate) fn get_or_request(cover_file: &str, w: u32, h: u32) -> Option<CachedPhoto> {
     if cover_file.is_empty() || !is_safe_asset_id(cover_file) || w == 0 || h == 0 {
         return None;
     }
-    let key = CoverKey { cover_file: cover_file.to_string(), w, h };
-    let hit = ACTIVE.with_borrow(|a| {
-        if let Some((k, photo, _)) = a.as_ref() {
-            if k == &key { return Some(photo.clone()); }
-        }
-        None
-    });
-    if let Some(p) = hit { return p; }
     let wkr = worker();
-    let epoch = wkr.epoch.fetch_add(1, Relaxed) + 1;
-    ACTIVE.with_borrow_mut(|a| *a = Some((key.clone(), None, true)));
-    let _ = wkr.tx.send(Job { epoch, key });
-    None
+    let res = CACHE.with_borrow_mut(|c| {
+        c.lookup_or_begin(cover_file, w, h, || wkr.epoch.fetch_add(1, Relaxed) + 1)
+    });
+    match res {
+        LookupResult::Hit(photo) => photo,
+        LookupResult::Pending => None,
+        LookupResult::Enqueue(epoch) => {
+            let key = CoverKey { cover_file: cover_file.to_string(), w, h };
+            let _ = wkr.tx.send(Job { epoch, key });
+            None
+        }
+    }
 }
 
-/// Polls the background cover decoder and returns `true` when a fresh bitmap arrived.
+/// Polls the background cover decoder and returns `true` when a fresh bitmap arrived for the active cover file.
 pub(crate) fn poll_ready() -> bool {
     let wkr = worker();
     let cur = wkr.epoch.load(Relaxed);
@@ -121,13 +182,9 @@ pub(crate) fn poll_ready() -> bool {
     let Ok(rx) = wkr.rx.lock() else { return false; };
     while let Ok(done) = rx.try_recv() {
         if done.epoch != cur { continue; }
-        ACTIVE.with_borrow_mut(|a| {
-            if let Some((k, slot, pending)) = a.as_mut() {
-                if k == &done.key {
-                    *slot = done.photo;
-                    *pending = false;
-                    updated = true;
-                }
+        CACHE.with_borrow_mut(|c| {
+            if c.store_done(&done.key.cover_file, done.epoch, done.key.w, done.key.h, done.photo) {
+                updated = true;
             }
         });
     }
@@ -136,5 +193,39 @@ pub(crate) fn poll_ready() -> bool {
 
 pub(crate) fn clear() {
     worker().epoch.fetch_add(1, Relaxed);
-    ACTIVE.with_borrow_mut(|a| *a = None);
+    CACHE.with_borrow_mut(CoverCache::clear);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy(tag: u8) -> CachedPhoto {
+        CachedPhoto { w: 1, h: 1, bgra: Arc::new(vec![tag, tag, tag, 255]) }
+    }
+
+    #[test]
+    fn multi_size_requests_share_epoch_and_switch_clears_prior_sizes() {
+        let mut next_ep = 1u64;
+        let mut bump = || { next_ep += 1; next_ep };
+        let mut c = CoverCache::default();
+
+        let LookupResult::Enqueue(ep1) = c.lookup_or_begin("cover_a.png", 56, 56, &mut bump) else { panic!("expected enqueue 56") };
+        let LookupResult::Enqueue(ep2) = c.lookup_or_begin("cover_a.png", 36, 36, &mut bump) else { panic!("expected enqueue 36") };
+        assert_eq!(ep1, ep2, "sibling sizes for same track must share one epoch");
+        assert!(matches!(c.lookup_or_begin("cover_a.png", 56, 56, &mut bump), LookupResult::Pending));
+
+        assert!(c.store_done("cover_a.png", ep1, 56, 56, Some(dummy(1))));
+        assert!(c.store_done("cover_a.png", ep2, 36, 36, Some(dummy(2))));
+        let LookupResult::Hit(Some(p56)) = c.lookup_or_begin("cover_a.png", 56, 56, &mut bump) else { panic!("hit 56") };
+        let LookupResult::Hit(Some(p36)) = c.lookup_or_begin("cover_a.png", 36, 36, &mut bump) else { panic!("hit 36") };
+        assert_eq!(p56.bgra[0], 1);
+        assert_eq!(p36.bgra[0], 2);
+
+        // Switching to a new cover file bumps epoch, clears old sizes, and rejects stale completions.
+        let LookupResult::Enqueue(ep_b) = c.lookup_or_begin("cover_b.png", 56, 56, &mut bump) else { panic!("expected enqueue b") };
+        assert!(ep_b > ep1);
+        assert!(!c.store_done("cover_a.png", ep1, 56, 56, Some(dummy(9))));
+        assert!(matches!(c.lookup_or_begin("cover_b.png", 36, 36, &mut bump), LookupResult::Enqueue(e) if e == ep_b));
+    }
 }

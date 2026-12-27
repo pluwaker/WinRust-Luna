@@ -136,12 +136,26 @@ pub(crate) fn reload() -> bool {
         s.loaded_once = true;
         s.source = next_src;
         if s.snap != next_snap {
-            if next_snap.as_ref().is_none_or(|m| m.cover_file.is_empty()) { media_cover::clear(); }
+            let prev_cover = s.snap.as_ref().map(|m| m.cover_file.as_str()).unwrap_or("");
+            let next_cover = next_snap.as_ref().map(|m| m.cover_file.as_str()).unwrap_or("");
+            if prev_cover != next_cover { media_cover::clear(); }
             s.snap = next_snap;
             changed = true;
         }
         changed | ensure_lyrics_for_current(s)
     })
+}
+
+/// Lazily loads the initial media snapshot and lyrics state without draining async cover/LRCLIB completions.
+pub(crate) fn ensure_loaded() {
+    STATE.with_borrow_mut(|s| {
+        if !s.loaded_once {
+            s.source = lyrics::load_lyrics_source();
+            s.snap = media::load_media_snapshot();
+            s.loaded_once = true;
+            let _ = ensure_lyrics_for_current(s);
+        }
+    });
 }
 
 /// Polls completed LRCLIB and cover decode background jobs without blocking or spinning.

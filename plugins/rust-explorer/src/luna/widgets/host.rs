@@ -4,7 +4,7 @@ use std::{cell::RefCell, collections::{HashMap, HashSet}, ptr};
 use winrust_common::luna::{Profile, WidgetInstance, WidgetKind, grid::EditOverlay, layout, lyrics, presets};
 use windows_sys::Win32::{Foundation::{HWND, SYSTEMTIME}, System::{LibraryLoader::GetModuleHandleW, SystemInformation::GetLocalTime}, UI::WindowsAndMessaging::*};
 use super::{
-    super::data::{calendar, media::{self, LyricsStatus}, photo_cache, sysmon, weather},
+    super::data::{calendar, media::{self, LyricsStatus}, media_cover, photo_cache, sysmon, weather},
     host_counters, host_paint::paint_widget, host_wnd::{foreground_covers, primary_monitor, register_class}, state::STATE,
 };
 
@@ -120,6 +120,10 @@ pub(super) unsafe fn repaint_where(pred: impl Fn(&WidgetInstance) -> bool) {
     for id in ids { paint_widget(&id); }
 }
 
+pub(super) unsafe fn repaint_media_widgets() {
+    repaint_where(|w| matches!(w.kind, WidgetKind::Lyrics | WidgetKind::NowPlaying | WidgetKind::RecordPlayer));
+}
+
 pub(crate) fn sync(desktop_hwnd: HWND, profile: &Profile, edit: Option<&EditOverlay>) {
     if !profile.enabled || desktop_hwnd.is_null() { on_destroy(); return; }
     let (mon, dpi) = primary_monitor();
@@ -180,7 +184,10 @@ pub(crate) fn sync(desktop_hwnd: HWND, profile: &Profile, edit: Option<&EditOver
         }
         for id in dirty_ids { paint_widget(&id); }
         if let Some(th) = HOST.with_borrow(|h| h.wins.values().next().map(|w| w.hwnd)) {
+            media_cover::set_notify_hwnd(th as isize);
             SetTimer(th, HOST_TIMER_ID, if covered { FS_POLL_MS } else { TICK_MS }, None);
+        } else {
+            media_cover::set_notify_hwnd(0);
         }
     }
 }
@@ -191,6 +198,7 @@ pub(crate) fn reposition(desktop_hwnd: HWND) {
 #[allow(dead_code)] pub(crate) fn invalidate_id(id: &str) { unsafe { paint_widget(id); } }
 
 pub(crate) fn on_destroy() {
+    media_cover::set_notify_hwnd(0);
     sysmon::set_visible_count(0);
     let wins: Vec<WidgetWin> = HOST.with_borrow_mut(|h| h.wins.drain().map(|(_, v)| v).collect());
     unsafe { for w in wins { host_counters::record_destroyed(&w.inst.id); if !w.hwnd.is_null() && IsWindow(w.hwnd) != 0 { KillTimer(w.hwnd, HOST_TIMER_ID); DestroyWindow(w.hwnd); } } }

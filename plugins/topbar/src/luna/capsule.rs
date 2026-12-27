@@ -254,9 +254,9 @@ pub(super) unsafe fn destroy() {
     });
 }
 
-/// Pure foreground check: `Some(true)` hides the top-right capsule over an open app window,
-/// `Some(false)` shows it on desktop/minimized/other monitor, `None` preserves visibility for our own PID.
-pub(crate) fn should_hide_for_foreground(fg_class: &str, same_pid: bool, visible: bool, iconic: bool, on_monitor: bool) -> Option<bool> {
+/// Pure foreground check: `Some(true)` hides the top-right capsule over a maximized/fullscreen app window on the same monitor,
+/// `Some(false)` shows it on desktop/windowed/minimized/other monitor, `None` preserves visibility for our own PID.
+pub(crate) fn should_hide_for_foreground(fg_class: &str, same_pid: bool, visible: bool, iconic: bool, on_monitor: bool, maximized_or_fullscreen: bool) -> Option<bool> {
     if fg_class.is_empty() || !visible || iconic { return Some(false); }
     if same_pid { return None; }
     let low = fg_class.to_ascii_lowercase();
@@ -265,7 +265,11 @@ pub(crate) fn should_hide_for_foreground(fg_class: &str, same_pid: bool, visible
         "progman" | "workerw" | "shell_traywnd" | "shell_secondarytraywnd" | "topbar" | "topbar_luna_status" | "topbar_island" | "winrustfence"
     ) || low.starts_with("rxluna");
     if exempt { return Some(false); }
-    Some(on_monitor)
+    Some(on_monitor && maximized_or_fullscreen)
+}
+
+fn covers_rect(wr: [i32; 4], target: [i32; 4]) -> bool {
+    wr[0] <= target[0] + 2 && wr[1] <= target[1] + 2 && wr[2] >= target[2] - 2 && wr[3] >= target[3] - 2
 }
 
 pub(super) unsafe fn app_window_active(mon: [i32; 4], was_hidden: bool) -> bool {
@@ -282,7 +286,12 @@ pub(super) unsafe fn app_window_active(mon: [i32; 4], was_hidden: bool) -> bool 
     mi.cbSize = size_of::<MONITORINFO>() as u32;
     let on_mon = !hm.is_null() && GetMonitorInfoW(hm, &mut mi) != 0
         && [mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom] == mon;
-    should_hide_for_foreground(&cls, pid == std::process::id(), visible, iconic, on_mon).unwrap_or(was_hidden)
+    let mut wr: RECT = zeroed();
+    let has_wr = GetWindowRect(fg, &mut wr) != 0;
+    let wr_arr = [wr.left, wr.top, wr.right, wr.bottom];
+    let work_arr = [mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom];
+    let max_or_fs = IsZoomed(fg) != 0 || (has_wr && (covers_rect(wr_arr, mon) || covers_rect(wr_arr, work_arr)));
+    should_hide_for_foreground(&cls, pid == std::process::id(), visible, iconic, on_mon, max_or_fs).unwrap_or(was_hidden)
 }
 
 #[cfg(test)]
@@ -291,14 +300,18 @@ mod tests {
 
     #[test]
     fn capsule_visibility_follows_foreground_window() {
-        assert_eq!(should_hide_for_foreground("", false, true, false, true), Some(false));
-        assert_eq!(should_hide_for_foreground("Chrome_WidgetWin_1", false, false, false, true), Some(false));
-        assert_eq!(should_hide_for_foreground("Chrome_WidgetWin_1", false, true, true, true), Some(false));
-        assert_eq!(should_hide_for_foreground("topbar_luna_status", true, true, false, true), None);
+        assert_eq!(should_hide_for_foreground("", false, true, false, true, true), Some(false));
+        assert_eq!(should_hide_for_foreground("Chrome_WidgetWin_1", false, false, false, true, true), Some(false));
+        assert_eq!(should_hide_for_foreground("Chrome_WidgetWin_1", false, true, true, true, true), Some(false));
+        assert_eq!(should_hide_for_foreground("topbar_luna_status", true, true, false, true, true), None);
         for cls in ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "topbar", "topbar_luna_status", "topbar_island", "WinRustFence", "RxLunaWidget"] {
-            assert_eq!(should_hide_for_foreground(cls, false, true, false, true), Some(false), "{cls}");
+            assert_eq!(should_hide_for_foreground(cls, false, true, false, true, true), Some(false), "{cls}");
         }
-        assert_eq!(should_hide_for_foreground("Chrome_WidgetWin_1", false, true, false, true), Some(true));
-        assert_eq!(should_hide_for_foreground("Chrome_WidgetWin_1", false, true, false, false), Some(false));
+        // Windowed app on same monitor keeps top-right capsule visible.
+        assert_eq!(should_hide_for_foreground("Chrome_WidgetWin_1", false, true, false, true, false), Some(false));
+        // Maximized or fullscreen app on same monitor hides it.
+        assert_eq!(should_hide_for_foreground("Chrome_WidgetWin_1", false, true, false, true, true), Some(true));
+        // Maximized or fullscreen app on another monitor keeps it visible.
+        assert_eq!(should_hide_for_foreground("Chrome_WidgetWin_1", false, true, false, false, true), Some(false));
     }
 }

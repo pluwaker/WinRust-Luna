@@ -89,7 +89,7 @@ pub(super) unsafe fn paint_widget(id: &str) {
         WidgetKind::Clock => render_b::render_clock(&c, &pal),
         WidgetKind::AnalogClock => render_b::render_analog_clock(&c, &pal),
         WidgetKind::NowPlaying | WidgetKind::RecordPlayer => {
-            let _ = media::poll_async();
+            media::ensure_loaded();
             let snap = media::snapshot();
             let pos = media::current_pos_ms();
             let art_px = if inst.kind == WidgetKind::NowPlaying { c.px(56).max(32) } else { c.px(84).max(40) } as u32;
@@ -102,7 +102,7 @@ pub(super) unsafe fn paint_widget(id: &str) {
             };
         }
         WidgetKind::Lyrics => {
-            let _ = media::poll_async();
+            media::ensure_loaded();
             let snap = media::snapshot();
             let status = media::lyrics_status();
             let source = media::lyrics_source();

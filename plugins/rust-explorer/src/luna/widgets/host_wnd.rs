@@ -100,6 +100,10 @@ unsafe extern "system" fn widget_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             DefWindowProcW(h, msg, wp, lp)
         }
         WM_TIMER if wp == HOST_TIMER_ID => { on_tick(); 0 }
+        msg if msg == crate::luna::data::media_cover::WM_MEDIA_COVER_READY => {
+            if crate::luna::data::media::poll_async() { super::host::repaint_media_widgets(); }
+            0
+        }
         WM_TIMER if wp == host_input::ANIM_TIMER_ID => {
             if let Some((id, ..)) = find_info(h) {
                 if host_input::on_anim_tick(h, &id) { paint_widget(&id); }
