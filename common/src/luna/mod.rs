@@ -14,6 +14,7 @@ pub mod grid;
 pub mod layout;
 pub mod lyrics;
 pub mod media;
+pub mod media_prefs;
 pub mod presets;
 mod schema;
 mod schema_widget;
@@ -22,6 +23,7 @@ mod store_notes;
 mod store_timer;
 mod store_weather;
 pub mod tokens;
+pub mod trace;
 
 pub use schema::{Anchor, GRID_ROWS, LEFT_COLS, ParseError, PrevSnapshot, Profile, RIGHT_COLS, SCHEMA_VERSION, WidgetInstance, WidgetKind, format_profile, is_safe_id, parse_profile, validate_no_overlap};
 
@@ -33,12 +35,15 @@ pub const CMD_RELOAD: usize = 0;
 pub const CMD_EDIT_ENTER: usize = 1;
 pub const CMD_GALLERY_OPEN: usize = 2;
 pub const CMD_MEDIA_CHANGED: usize = 3;
+pub const CMD_EDIT_STATE: usize = 4;
 pub const CMD_MEDIA_PREV: usize = 10;
 pub const CMD_MEDIA_PLAY_PAUSE: usize = 11;
 pub const CMD_MEDIA_NEXT: usize = 12;
 pub const CMD_MEDIA_SEEK: usize = 13;
 pub const CMD_MEDIA_OPEN_SOURCE: usize = 14;
 pub const CMD_MEDIA_NEXT_OUTPUT: usize = 15;
+pub const CMD_MEDIA_PIN_SOURCE: usize = 16;
+pub const CMD_TIMER_DONE: usize = 17;
 
 /// `%APPDATA%\WinRust\luna`.
 pub fn dir() -> Option<PathBuf> { std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("WinRust").join("luna")) }

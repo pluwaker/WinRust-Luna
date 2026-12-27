@@ -8,14 +8,14 @@ use super::*;
 pub(super) unsafe fn watch(t: u64) {
     let rang = ST.with_borrow_mut(|s| {
         let rang = s.timer_end != 0 && t >= s.timer_end;
-        if rang {
+        if rang && !crate::luna::active() {
             s.timer_end = 0;
             s.flash(G_TIMER, t!("Таймер закончился", "Timer finished", ar: "انتهى المؤقّت", tw: "計時器時間到", zh: "计时结束", es: "Temporizador terminado", uk: "Таймер завершився", fr: "Minuteur terminé", de: "Timer abgelaufen", tr: "Zamanlayıcı bitti", pl: "Minutnik zakończony").to_string(), -1, 6000);
         }
         rang
     });
     if rang {
-        windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(0x40);
+        if crate::luna::active() { luna_events::on_timer_done(); } else { windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(0x40); }
     }
     if !alerting() {
         // what changes meanwhile is no news once they are on again
@@ -67,6 +67,13 @@ pub(super) unsafe fn watch(t: u64) {
 
 /// One frame: the spring, the fade, the window's place, the drawing; returns whether anything still moves.
 pub(super) unsafe fn step(screen: Screen) -> bool {
+    if luna_events::edit_active() {
+        ST.with_borrow_mut(|s| {
+            (s.hover, s.pinned, s.hud, s.alpha, s.vw, s.vh) = (false, false, None, 0.0, 0.0, 0.0);
+            if s.shown { screens::hide(s.hwnd); s.shown = false; }
+        });
+        return false;
+    }
     let m = media();
     let has_media = m.is_some();
     let playing = m.as_ref().is_some_and(|m| m.playing);
@@ -90,13 +97,23 @@ pub(super) unsafe fn step(screen: Screen) -> bool {
         // a new track is named for a moment; compare in place so the steady 10 Hz tick does not allocate the title twice
         let title = m.as_ref().map_or("", |m| m.title.as_str());
         if !title.is_empty() && title != s.track && !s.track.is_empty() && show && !(s.hover || s.pinned) {
-            s.flash(G_NOTE, title.to_string(), -1, 2600);
+            if crate::luna::active() {
+                let _ = luna_events::post_hud(s, luna_events::EventKind::Track, G_NOTE, title.to_string(), -1, 2600, false);
+            } else {
+                s.flash(G_NOTE, title.to_string(), -1, 2600);
+            }
+        }
+        if crate::luna::active() {
+            let err = crate::luna::media_source::last_error(crate::quick::wall_ms());
+            if !err.is_empty() && !(s.hover || s.pinned) {
+                let _ = luna_events::post_hud(s, luna_events::EventKind::DeviceError, G_BELL, err, -1, 1500, false);
+            }
         }
         if s.track != title {
             s.track.clear();
             s.track.push_str(title);
         }
-        if s.hud.as_ref().is_some_and(|h| h.expired(t)) {
+        if s.hud.as_ref().is_some_and(|h| h.expired(t)) || (crate::luna::active() && luna_events::expire(t)) {
             s.hud = None;
             s.dirty = true;
         }
@@ -204,7 +221,10 @@ pub(super) fn sync_volume(s: &mut State, vol: Option<(i32, bool)>, name: String)
         s.out = name;
     } else if s.vol.is_some_and(|old| old != v) {
         if !open {
-            if v.1 {
+            if crate::luna::active() {
+                let txt = if v.1 { t!("Без звука", "Muted", ar: "مكتوم", tw: "已靜音", zh: "已静音", es: "Silenciado", uk: "Без звуку", fr: "Son coupé", de: "Stumm", tr: "Ses kapalı", pl: "Wyciszono").to_string() } else { String::new() };
+                let _ = luna_events::post_volume(s, if v.1 { G_MUTE } else { vol_glyph(v.0) }, txt, if v.1 { -1 } else { v.0 });
+            } else if v.1 {
                 s.answer(G_MUTE, t!("Без звука", "Muted", ar: "مكتوم", tw: "已靜音", zh: "已静音", es: "Silenciado", uk: "Без звуку", fr: "Son coupé", de: "Stumm", tr: "Ses kapalı", pl: "Wyciszono").to_string(), -1, 1600);
             } else {
                 s.answer(vol_glyph(v.0), String::new(), v.0, 1600);

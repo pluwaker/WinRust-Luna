@@ -1,6 +1,6 @@
 
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Media {
     pub title: String,
     pub artist: String,
@@ -17,6 +17,23 @@ pub struct Media {
     pub can_play_pause: bool,
     pub cover_file: String,
     pub track_key: String,
+    pub pinned_app_id: String,
+    pub pinned_missing: bool,
+    pub playback_rate: f32,
+    pub last_error: String,
+    pub sessions: Vec<winrust_common::luna::media_prefs::MediaSessionInfo>,
+}
+
+impl Default for Media {
+    fn default() -> Self {
+        Self {
+            title: String::new(), artist: String::new(), playing: false, app_id: String::new(),
+            pos: 0, len: 0, at: 0, can_seek: false, can_prev: false, can_next: false, can_play_pause: false,
+            cover_file: String::new(), track_key: String::new(),
+            pinned_app_id: String::new(), pinned_missing: false, playback_rate: 1.0,
+            last_error: String::new(), sessions: Vec::new(),
+        }
+    }
 }
 
 /// Milliseconds since 1970: the clock the track's position is kept against.
@@ -48,6 +65,7 @@ fn status_of(s: &Session) -> Option<Status> {
     s.GetPlaybackInfo().ok().and_then(|i| i.PlaybackStatus().ok())
 }
 
+#[cfg(test)]
 pub(super) fn choose<T: PartialEq>(current: Option<T>, previous: Option<T>, sessions: impl IntoIterator<Item = T>, playing: impl Fn(&T) -> bool) -> Option<T> {
     if current.as_ref().is_some_and(&playing) {
         return current;
@@ -70,14 +88,7 @@ fn displayed_session() -> Option<Session> {
 }
 
 pub(crate) fn preferred_session(manager: &Manager) -> Option<Session> {
-    let sessions = manager.GetSessions().ok();
-    let current = manager.GetCurrentSession().ok().filter(|s| live_status(status_of(s)));
-    let previous = displayed_session().filter(|s| live_status(status_of(s)));
-    let all = sessions
-        .iter()
-        .flat_map(|list| (0..list.Size().unwrap_or(0)).filter_map(|i| list.GetAt(i).ok()))
-        .filter(|s| live_status(status_of(s)));
-    choose(current, previous, all, |s| status_of(s) == Some(Status::Playing))
+    crate::luna::media_source::select_session(manager, displayed_session()).0
 }
 
 /// Windows' media session manager, asked for once and kept: every new one leaves about 5 KB behind, and the Dynamic Island
@@ -100,61 +111,69 @@ fn session() -> Option<Session> {
 }
 
 pub(crate) fn read_media() {
-    let m = session().and_then(|s| {
-        let status = status_of(&s);
-        if !live_status(status) {
-            return None;
-        }
+    let Some(mgr) = manager() else {
+        let at = wall_ms();
+        let last_error = crate::luna::media_source::last_error(at);
+        crate::luna::media_pub::publish_stopped(winrust_common::luna::media::MediaSnapshot {
+            at_utc_ms: at, last_error, ..Default::default()
+        });
+        *MEDIA.lock().unwrap() = None;
+        *SESSION.lock().unwrap() = None;
+        return;
+    };
+    let (sel, sessions, pinned_app_id, pinned_missing) = crate::luna::media_source::select_session(&mgr, displayed_session());
+    let trace_on = crate::luna::media_source::trace_enabled();
+    let mut trace_in = crate::luna::media_pub::TraceInput::default();
+    let m = sel.and_then(|s| {
+        let t_props = trace_on.then(std::time::Instant::now);
+        let info = s.GetPlaybackInfo().ok();
+        let status = info.as_ref().and_then(|i| i.PlaybackStatus().ok());
+        if !live_status(status) { return None; }
         let playing = status == Some(Status::Playing);
+        let playback_rate = info.as_ref().and_then(|i| i.PlaybackRate().ok()).and_then(|r| r.Value().ok()).map_or(1.0, crate::luna::media_source::clamp_playback_rate);
         let p = s.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
         let at = wall_ms();
-        let (pos, len) = s
-            .GetTimelineProperties()
-            .ok()
-            .and_then(|t| {
-                let (start, end) = (t.StartTime().ok()?.Duration, t.EndTime().ok()?.Duration);
-                let mut pos = t.Position().ok()?.Duration - start; // 100 ns units
-                if playing {
-                    // the player said this a while ago (LastUpdatedTime counts from 1601): the track went on meanwhile
-                    let age = (at as i64 + 11_644_473_600_000) * 10_000 - t.LastUpdatedTime().ok()?.UniversalTime;
-                    if (0..36_000_000_000).contains(&age) {
-                        pos += age;
-                    }
-                }
-                Some((pos.clamp(0, (end - start).max(0)) / 10_000, (end - start).max(0) / 10_000))
-            })
-            .unwrap_or((0, 0));
-        if ended(playing, pos, len) {
-            return None;
-        }
+        let (pos, len) = s.GetTimelineProperties().ok().and_then(|t| {
+            let (start, end) = (t.StartTime().ok()?.Duration, t.EndTime().ok()?.Duration);
+            let mut pos = t.Position().ok()?.Duration - start;
+            if playing {
+                let age = (at as i64 + 11_644_473_600_000) * 10_000 - t.LastUpdatedTime().ok()?.UniversalTime;
+                if (0..36_000_000_000).contains(&age) { pos += (age as f64 * playback_rate as f64).round() as i64; }
+            }
+            Some((pos.clamp(0, (end - start).max(0)) / 10_000, (end - start).max(0) / 10_000))
+        }).unwrap_or((0, 0));
+        if ended(playing, pos, len) { return None; }
         let app_id = s.SourceAppUserModelId().map(|a| a.to_string()).unwrap_or_default();
         let title = p.Title().map(|t| t.to_string()).unwrap_or_default();
         let artist = p.Artist().map(|t| t.to_string()).unwrap_or_default();
-        let ctrl = s.GetPlaybackInfo().ok().and_then(|i| i.Controls().ok());
+        let ctrl = info.as_ref().and_then(|i| i.Controls().ok());
         let can_seek = ctrl.as_ref().and_then(|c| c.IsPlaybackPositionEnabled().ok()).unwrap_or(len > 0);
         let can_prev = ctrl.as_ref().and_then(|c| c.IsPreviousEnabled().ok()).unwrap_or(true);
         let can_next = ctrl.as_ref().and_then(|c| c.IsNextEnabled().ok()).unwrap_or(true);
         let can_play_pause = ctrl.as_ref().and_then(|c| c.IsPlayPauseToggleEnabled().ok()).unwrap_or(true);
-        let track_key = if app_id.is_empty() && title.is_empty() && artist.is_empty() {
-            String::new()
-        } else {
-            winrust_common::luna::media::compute_track_key(&app_id, &title, &artist, len)
-        };
-        let cover_file = crate::luna::media_pub::ensure_cover(&track_key, &p);
-        Some((Media { title, artist, playing, app_id, pos, len, at, can_seek, can_prev, can_next, can_play_pause, cover_file, track_key }, s))
+        if let Some(tp) = t_props { trace_in.props_us = tp.elapsed().as_micros() as u64; }
+        let track_key = if app_id.is_empty() && title.is_empty() && artist.is_empty() { String::new() } else { winrust_common::luna::media::compute_track_key(&app_id, &title, &artist, len) };
+        let (cover_file, cover_us, hit) = crate::luna::media_pub::ensure_cover_traced(&track_key, &p, trace_on);
+        (trace_in.cover_us, trace_in.cover_cache_hit) = (cover_us, hit);
+        let last_error = crate::luna::media_source::last_error(at);
+        Some((Media { title, artist, playing, app_id, pos, len, at, can_seek, can_prev, can_next, can_play_pause, cover_file, track_key, pinned_app_id: pinned_app_id.clone(), pinned_missing, playback_rate, last_error, sessions: sessions.clone() }, s))
     });
-    let (media, session) = match m {
-        Some((media, s)) => (Some(media), Some(s)),
-        None => (None, None),
-    };
+    let (media, session) = match m { Some((media, s)) => (Some(media), Some(s)), None => (None, None) };
     match &media {
-        Some(m) => crate::luna::media_pub::publish(winrust_common::luna::media::MediaSnapshot {
+        Some(m) => crate::luna::media_pub::publish_traced(winrust_common::luna::media::MediaSnapshot {
             track_key: m.track_key.clone(), title: m.title.clone(), artist: m.artist.clone(), app_id: m.app_id.clone(),
             playing: m.playing, pos_ms: m.pos, len_ms: m.len, at_utc_ms: m.at,
             can_seek: m.can_seek, can_prev: m.can_prev, can_next: m.can_next, can_play_pause: m.can_play_pause,
-            cover_file: m.cover_file.clone(), ..Default::default()
-        }),
-        None => crate::luna::media_pub::publish_stopped(wall_ms()),
+            cover_file: m.cover_file.clone(), pinned_app_id: m.pinned_app_id.clone(),
+            pinned_missing: m.pinned_missing, playback_rate: m.playback_rate,
+            last_error: m.last_error.clone(), sessions: m.sessions.clone(), ..Default::default()
+        }, trace_in),
+        None => {
+            let at = wall_ms();
+            crate::luna::media_pub::publish_stopped(winrust_common::luna::media::MediaSnapshot {
+                at_utc_ms: at, pinned_app_id, pinned_missing, last_error: crate::luna::media_source::last_error(at), sessions, ..Default::default()
+            });
+        }
     }
     *MEDIA.lock().unwrap() = media;
     *SESSION.lock().unwrap() = session;
@@ -163,39 +182,41 @@ pub(crate) fn read_media() {
 /// True when an SMTC `SourceAppUserModelId` belongs to the window's executable or AppUserModelID.
 pub(crate) fn media_matches_app(app_id: &str, exe_path: &str, win_aumid: &str) -> bool {
     let id = app_id.trim().to_ascii_lowercase();
-    if id.is_empty() {
-        return false;
-    }
-    if !win_aumid.is_empty() && win_aumid.eq_ignore_ascii_case(&id) {
-        return true;
-    }
+    if id.is_empty() { return false; }
+    if !win_aumid.is_empty() && win_aumid.eq_ignore_ascii_case(&id) { return true; }
     let file = exe_path.rsplit(['\\', '/']).next().unwrap_or("").to_ascii_lowercase();
     let stem = file.strip_suffix(".exe").unwrap_or(&file);
-    if file.is_empty() || stem.is_empty() {
-        return false;
-    }
-    if id == file || id == stem || id.strip_suffix(".exe") == Some(stem) {
-        return true;
-    }
-    stem.len() >= 3 && id.rsplit_once('!').is_some_and(|(_, app)| app == stem)
+    if file.is_empty() || stem.is_empty() { return false; }
+    id == file || id == stem || id.strip_suffix(".exe") == Some(stem) || (stem.len() >= 3 && id.rsplit_once('!').is_some_and(|(_, app)| app == stem))
 }
 
 /// 0 previous, 1 play / pause, 2 next, 3 stop, 4 play, 5 pause.
 pub fn media(cmd: u8) {
-    if let Some(m) = MEDIA.lock().unwrap().as_mut() {
-        match cmd {
-            1 => m.playing = !m.playing, // the button follows the click at once
-            3 | 5 => m.playing = false,
-            4 => m.playing = true,
-            _ => {}
+    let allowed = {
+        let mut g = MEDIA.lock().unwrap();
+        match g.as_mut() {
+            Some(m) if !crate::luna::media_source::can_exec(cmd, m.can_prev, m.can_next, m.can_play_pause) => false,
+            Some(m) => {
+                match cmd {
+                    1 => m.playing = !m.playing,
+                    3 | 5 => m.playing = false,
+                    4 => m.playing = true,
+                    _ => {}
+                }
+                true
+            }
+            None => true,
         }
+    };
+    if !allowed {
+        crate::luna::media_source::record_command_error("Control unavailable", wall_ms());
+        return;
     }
-    // Do not hand a command to an ended session: pick a live one again if the displayed one died meanwhile.
     let selected = displayed_session().filter(|s| live_status(status_of(s)));
     crate::shared::spawn(move || {
         unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
         if let Some(s) = selected.or_else(session) {
-            let _ = match cmd {
+            let res = match cmd {
                 0 => s.TrySkipPreviousAsync().and_then(|a| a.join()),
                 2 => s.TrySkipNextAsync().and_then(|a| a.join()),
                 3 => s.TryStopAsync().and_then(|a| a.join()),
@@ -203,7 +224,11 @@ pub fn media(cmd: u8) {
                 5 => s.TryPauseAsync().and_then(|a| a.join()),
                 _ => s.TryTogglePlayPauseAsync().and_then(|a| a.join()),
             };
-            std::thread::sleep(std::time::Duration::from_millis(300)); // the player needs a moment to report the new track
+            match res {
+                Ok(true) => crate::luna::media_source::clear_error(),
+                _ => crate::luna::media_source::record_command_error("Command failed", wall_ms()),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
         }
         read_media();
     });
@@ -214,13 +239,21 @@ pub fn seek(part: f32) {
     let len = {
         let mut m = MEDIA.lock().unwrap();
         let Some(m) = m.as_mut().filter(|m| m.len > 0) else { return };
-        (m.pos, m.at) = ((m.len as f32 * part) as i64, wall_ms()); // the line follows the click at once
+        if !m.can_seek {
+            crate::luna::media_source::record_command_error("Seek unavailable", wall_ms());
+            return;
+        }
+        (m.pos, m.at) = ((m.len as f32 * part) as i64, wall_ms());
         m.len
     };
     crate::shared::spawn(move || {
         if let Some(s) = session() {
             let start = s.GetTimelineProperties().and_then(|t| t.StartTime()).map_or(0, |t| t.Duration);
-            let _ = s.TryChangePlaybackPositionAsync(start + (len as f64 * part as f64) as i64 * 10_000).and_then(|a| a.join());
+            let res = s.TryChangePlaybackPositionAsync(start + (len as f64 * part as f64) as i64 * 10_000).and_then(|a| a.join());
+            match res {
+                Ok(true) => crate::luna::media_source::clear_error(),
+                _ => crate::luna::media_source::record_command_error("Seek failed", wall_ms()),
+            }
             std::thread::sleep(std::time::Duration::from_millis(300));
         }
         read_media();

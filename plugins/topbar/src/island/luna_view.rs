@@ -16,6 +16,8 @@ use winrust_common::luna::tokens;
 const LUNA_PILL_MAX: f32 = 240.0;
 const LUNA_PILL_H: f32 = 40.0;
 const LUNA_EXP: (f32, f32) = (304.0, 128.0);
+const LUNA_EXP_LYRICS: (f32, f32) = (304.0, 248.0);
+const G_LYRICS: &str = "\u{E8FD}";
 const COVER_CACHE_PX: i32 = 96;
 const PIXEL_FORMAT_32BPP_ARGB: i32 = 0x0026_200A;
 
@@ -38,7 +40,7 @@ pub(super) fn dims(s: Size, wide: bool, has_media: bool) -> Option<(f32, f32)> {
     if !crate::luna::active() { return None; }
     match s {
         Size::Compact if wide => Some((LUNA_PILL_MAX, LUNA_PILL_H)),
-        Size::Expanded if has_media => Some(LUNA_EXP),
+        Size::Expanded if has_media => Some(if luna_lyrics::is_open() { LUNA_EXP_LYRICS } else { LUNA_EXP }),
         _ => None,
     }
 }
@@ -60,18 +62,19 @@ pub(super) unsafe fn set_cursor(h: HWND) -> LRESULT {
     1
 }
 
-/// Button rects for Luna's 3-row expanded media player (in window px).
-pub(super) fn buttons(w: i32, h: i32) -> Vec<(RECT, Btn)> {
+/// Button rects for Luna's 3-row expanded media player (in window px). Anchored to top so lyrics expand downward cleanly.
+pub(super) fn buttons(w: i32, _h: i32) -> Vec<(RECT, Btn)> {
     let top_pad = if notch() { sc(NOTCH_EXTRA as i32) } else { 0 };
-    let mut v = Vec::with_capacity(6);
+    let mut v = Vec::with_capacity(7);
     if crate::opt(Opt::IslandNoOpen) == 0 {
         v.push((RECT { left: sc(10), top: top_pad + sc(8), right: w - sc(10), bottom: top_pad + sc(56) }, Btn::Source));
     }
-    let seek_top = h - sc(62);
+    let seek_top = top_pad + sc(66);
     v.push((RECT { left: sc(52), top: seek_top - sc(8), right: w - sc(52), bottom: seek_top + sc(10) }, Btn::Seek));
-    let cy = h - sc(24);
+    let cy = top_pad + sc(104);
     let sq = |cx: i32, d: i32| RECT { left: cx - d / 2, top: cy - d / 2, right: cx - d / 2 + d, bottom: cy - d / 2 + d };
     let mid = w / 2;
+    v.push((sq(sc(26), sc(28)), Btn::Lyrics));
     v.push((sq(mid - sc(46), sc(30)), Btn::Prev));
     v.push((sq(mid, sc(36)), Btn::Play));
     v.push((sq(mid + sc(46), sc(30)), Btn::Next));
@@ -171,15 +174,11 @@ unsafe fn draw_expanded_player(dc: HDC, w: i32, h: i32, top_pad: i32, m: &crate:
     SelectObject(dc, fonts.title);
     text(dc, track_title(m), RECT { left: sc(64), top: top_pad + sc(13), right, bottom: top_pad + sc(32) }, white, DT_LEFT);
     SelectObject(dc, fonts.small);
-    let sub = if hot == Some(Btn::Output) {
-        OUTPUT_NAME.with_borrow(|n| if n.is_empty() {
-            t!("Устройство звука", "Sound output", ar: "إخراج الصوت", tw: "音效輸出", zh: "声音输出", es: "Salida de sonido", uk: "Пристрій виведення звуку", fr: "Sortie audio", de: "Audioausgabe", tr: "Ses çıkışı", pl: "Wyjście dźwięku").to_string()
-        } else { n.clone() })
-    } else { m.artist.clone() };
+    let sub = luna_lyrics::subtitle_text(m, hot);
     text(dc, &sub, RECT { left: sc(64), top: top_pad + sc(32), right, bottom: top_pad + sc(49) }, dim, DT_LEFT);
     if m.playing { equalizer(dc, w - sc(36), top_pad + sc(32), phase, accent); }
     if !has_controls(h) { return; }
-    let (pos, seek_cy) = (pos_now(m), h - sc(61));
+    let (pos, seek_cy) = (pos_now(m), top_pad + sc(67));
     SelectObject(dc, fonts.small);
     text(dc, &mmss(pos), RECT { left: sc(14), top: seek_cy - sc(9), right: sc(48), bottom: seek_cy + sc(9) }, dim, DT_LEFT);
     let rem = if m.len > 0 { format!("-{}", mmss((m.len - pos).max(0))) } else { String::new() };
@@ -195,6 +194,12 @@ unsafe fn draw_expanded_player(dc: HDC, w: i32, h: i32, top_pad: i32, m: &crate:
                     let x = r.left + ((r.right - r.left) as i64 * pos / m.len) as i32;
                     round_fill(dc, RECT { right: x.max(r.left + th), ..bar }, mix(white, accent, hk), th as f32);
                 }
+            }
+            Btn::Lyrics => {
+                let active = luna_lyrics::is_open();
+                if active || hk > 0.01 { round_fill(dc, *r, if active { mix(bg, accent, 0.30) } else { wash(0.16 * hk) }, d); }
+                SelectObject(dc, fonts.glyph);
+                text(dc, G_LYRICS, *r, if active { accent } else if hk > 0.01 { white } else { dim }, DT_CENTER);
             }
             Btn::Prev | Btn::Next => {
                 if hk > 0.01 { round_fill(dc, *r, wash(0.14 * hk), d); }
@@ -213,6 +218,10 @@ unsafe fn draw_expanded_player(dc: HDC, w: i32, h: i32, top_pad: i32, m: &crate:
             }
             _ => {}
         }
+    }
+    if luna_lyrics::is_open() && h > top_pad + sc(150) {
+        let pane = RECT { left: sc(14), top: top_pad + sc(126), right: w - sc(14), bottom: h - sc(8) };
+        luna_lyrics::draw_pane(dc, pane, &m.track_key, pos, fonts, (bg, white, dim, accent));
     }
 }
 

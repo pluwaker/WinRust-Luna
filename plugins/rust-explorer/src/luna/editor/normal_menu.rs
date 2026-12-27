@@ -1,7 +1,7 @@
 //! Normal-mode widget context menu, direct photo picker, and native LRC/TXT lyrics importer.
 #![allow(unsafe_op_in_unsafe_fn)]
 use std::{fs::File, io::Read, path::{Path, PathBuf}};
-use winrust_common::{luna::{self, WidgetInstance, WidgetKind, lyrics::{self, LyricsSource}}, t, tf};
+use winrust_common::{luna::{self, CMD_MEDIA_PIN_SOURCE, WidgetInstance, WidgetKind, lyrics::{self, LyricsSource}, media_prefs}, t, tf};
 use windows::{
     Win32::{
         Foundation::HWND as WHWND,
@@ -15,6 +15,27 @@ use windows_sys::Win32::{Foundation::{HWND, POINT}, UI::WindowsAndMessaging::{Cr
 use super::{city_dialog, crop_dialog, photo_picker, session};
 
 const MAX_LYRICS_BYTES: usize = 2 * 1024 * 1024;
+const PIN_AUTO_ID: usize = 100;
+const PIN_SESSION_BASE: usize = 101;
+const PIN_SESSION_CAP: usize = 16;
+
+pub(super) fn supports_source_pin(kind: WidgetKind) -> bool {
+    matches!(kind, WidgetKind::NowPlaying | WidgetKind::RecordPlayer | WidgetKind::Lyrics)
+}
+
+fn pin_session_label(display_name: &str, app_id: &str) -> String {
+    let d = display_name.trim();
+    if !d.is_empty() { d.to_string() } else { media_prefs::friendly_source_name(app_id) }
+}
+
+fn save_pinned_source(desktop_hwnd: HWND, app_id: &str) {
+    let mut prefs = media_prefs::load_media_prefs();
+    prefs.pinned_app_id = app_id.trim().to_string();
+    match media_prefs::save_media_prefs(&prefs) {
+        Ok(()) => { luna::broadcast_cmd(CMD_MEDIA_PIN_SOURCE); super::super::widgets::reload_media(); }
+        Err(e) => crate::warn(desktop_hwnd, &e.to_string()),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NormalCmd {
@@ -143,6 +164,9 @@ pub(crate) fn import_lyrics_dialog(owner: HWND, track_key: &str) -> bool {
 pub(crate) fn show_normal_context_menu(desktop_hwnd: HWND, widget_id: &str, pt: POINT) {
     let Some(w) = luna::load().widgets.into_iter().find(|x| x.id == widget_id) else { return; };
     let items = menu_items_for(&w);
+    let pin_media = supports_source_pin(w.kind);
+    let snap = if pin_media { luna::media::load_media_snapshot().unwrap_or_default() } else { Default::default() };
+    let prefs = if pin_media { media_prefs::load_media_prefs() } else { Default::default() };
     let picked = unsafe {
         let m = CreatePopupMenu();
         if m.is_null() { return; }
@@ -151,9 +175,25 @@ pub(crate) fn show_normal_context_menu(desktop_hwnd: HWND, widget_id: &str, pt: 
             if cmd == NormalCmd::EditWidgets && !sep_added && items.len() > 2 { crate::menu::sep(m); sep_added = true; }
             crate::menu::item(m, cmd as usize, cmd.glyph(), cmd.label(), false);
         }
+        if pin_media {
+            crate::menu::sep(m);
+            let pin = prefs.pinned_app_id.trim();
+            crate::menu::item(m, PIN_AUTO_ID, "\u{E8D6}", t!("Источник: Авто", "Source: Auto", tw: "來源：自動"), pin.is_empty());
+            for (i, sess) in snap.sessions.iter().take(PIN_SESSION_CAP).enumerate() {
+                let lbl = pin_session_label(&sess.display_name, &sess.app_id);
+                crate::menu::item(m, PIN_SESSION_BASE + i, "\u{E8D6}", &lbl, !pin.is_empty() && pin.eq_ignore_ascii_case(sess.app_id.trim()));
+            }
+        }
         SetForegroundWindow(desktop_hwnd);
         crate::menu::track_at(desktop_hwnd, m, Some(pt))
     };
+    if pin_media && picked == PIN_AUTO_ID as i32 { save_pinned_source(desktop_hwnd, ""); return; }
+    if pin_media && picked >= PIN_SESSION_BASE as i32 {
+        if let Some(sess) = snap.sessions.get((picked as usize).saturating_sub(PIN_SESSION_BASE)) {
+            save_pinned_source(desktop_hwnd, &sess.app_id);
+        }
+        return;
+    }
     let Some(cmd) = NormalCmd::from_id(picked) else { return; };
     match cmd {
         NormalCmd::PhotoAdd | NormalCmd::PhotoReplace => pick_photo_for_widget(desktop_hwnd, desktop_hwnd, widget_id),
@@ -202,5 +242,9 @@ mod tests {
         assert_eq!(menu_items_for(&WidgetInstance::new("l1", WidgetKind::Lyrics, Anchor::Left, 0, 0, 2, 1)), vec![NormalCmd::LyricsImport, NormalCmd::LyricsSource, NormalCmd::EditWidgets, NormalCmd::Hide]);
         assert_eq!(menu_items_for(&WidgetInstance::new("w1", WidgetKind::Forecast, Anchor::Right, 0, 0, 2, 1)), vec![NormalCmd::WeatherCity, NormalCmd::WeatherRefresh, NormalCmd::EditWidgets, NormalCmd::Hide]);
         assert_eq!(menu_items_for(&WidgetInstance::new("c1", WidgetKind::Clock, Anchor::Right, 0, 0, 1, 1)), vec![NormalCmd::EditWidgets, NormalCmd::Hide]);
+        assert!(supports_source_pin(WidgetKind::NowPlaying) && supports_source_pin(WidgetKind::RecordPlayer) && supports_source_pin(WidgetKind::Lyrics));
+        assert!(!supports_source_pin(WidgetKind::Photo) && !supports_source_pin(WidgetKind::Clock));
+        assert_eq!(pin_session_label("", "chrome.exe"), "Chrome");
+        assert_eq!(pin_session_label("Яндекс Музыка", "Yandex.Music"), "Яндекс Музыка");
     }
 }

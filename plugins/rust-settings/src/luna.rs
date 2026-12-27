@@ -3,6 +3,10 @@
 use super::*;
 use winrust_common::luna as ln;
 
+#[path = "luna_media.rs"]
+mod luna_media;
+pub(crate) use luna_media::{cycle_lyrics_source, cycle_media_source, toggle_trace};
+
 const PRESET_LUNA05: &str = "luna05";
 const PRESET_AURORA: &str = "aurora";
 
@@ -151,6 +155,7 @@ fn build_rows(profile: &ln::Profile, status: &'static str) -> Vec<Row> {
                 widgets_summary(&profile.widgets),
             ),
         ]);
+        out.extend(luna_media::rows(profile));
     }
     out.push(Row::Info(
         t!("Состояние рабочего стола", "Desktop status", ar: "حالة سطح المكتب", ja: "デスクトップの状態", pt: "Status da área de trabalho", zh: "桌面状态", es: "Estado del escritorio", de: "Desktop-Status", fr: "État du bureau", tr: "Masaüstü durumu", tw: "桌面狀態", ko: "바탕 화면 상태", uk: "Стан робочого стола", pl: "Stan pulpitu").into(),
@@ -307,7 +312,7 @@ mod tests {
         let off = ln::Profile::default();
         let rows_off = build_rows(&off, status_text(true, false));
         assert!(has_op(&rows_off, |o| matches!(o, Op::LunaToggle)));
-        assert!(!has_op(&rows_off, |o| matches!(o, Op::LunaPreset | Op::LunaEdit | Op::LunaGallery)));
+        assert!(!has_op(&rows_off, |o| matches!(o, Op::LunaPreset | Op::LunaEdit | Op::LunaGallery | Op::LunaMediaSource | Op::LunaLyricsSource | Op::LunaTrace)));
 
         let on = ln::Profile {
             enabled: true,
@@ -323,6 +328,9 @@ mod tests {
         assert!(has_op(&rows_on, |o| matches!(o, Op::LunaPreset)));
         assert!(has_op(&rows_on, |o| matches!(o, Op::LunaEdit)));
         assert!(has_op(&rows_on, |o| matches!(o, Op::LunaGallery)));
+        assert!(has_op(&rows_on, |o| matches!(o, Op::LunaMediaSource)));
+        assert!(has_op(&rows_on, |o| matches!(o, Op::LunaLyricsSource)));
+        assert!(has_op(&rows_on, |o| matches!(o, Op::LunaTrace)));
         assert!(rows_on.iter().any(|r| matches!(r, Row::Info(_, v) if v.contains("11") && v.contains('0'))));
     }
 

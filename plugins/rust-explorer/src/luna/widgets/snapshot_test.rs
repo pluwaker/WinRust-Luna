@@ -105,11 +105,10 @@ fn render_verification_pngs() {
 
     // 3. lyrics-notfound.png
     let c = Canvas::new(340, 240, 96).unwrap();
-    render_lyrics::render_lyrics(&c, &pal, &dummy_inst(WidgetKind::Lyrics, 2, 2), None, 0, &LyricsStatus::NotFound, LyricsSource::LocalThenLrclib, no_vis);
+    render_lyrics::render_lyrics(&c, &pal, &dummy_inst(WidgetKind::Lyrics, 2, 2), None, 0, &LyricsStatus::NotFound, LyricsSource::LocalThenLrclib, 0, no_vis);
     save_canvas_png(&c, &out.join("lyrics-notfound.png"));
 
-    // 4. lyrics-synced.png
-    let c = Canvas::new(340, 240, 96).unwrap();
+    // 4. lyrics-before-first.png & lyrics-synced.png (timing-test.lrc)
     let synced = LyricsStatus::Found {
         data: LyricsData::Synced(vec![
             LyricLine { at_ms: 1_000, text: "Метка 1".into() },
@@ -120,21 +119,34 @@ fn render_verification_pngs() {
         ]),
         from_lrclib: false,
     };
-    render_lyrics::render_lyrics(&c, &pal, &dummy_inst(WidgetKind::Lyrics, 2, 2), None, 41_500, &synced, LyricsSource::LocalOnly, no_vis);
+    let c = Canvas::new(340, 240, 96).unwrap();
+    render_lyrics::render_lyrics(&c, &pal, &dummy_inst(WidgetKind::Lyrics, 2, 2), None, 500, &synced, LyricsSource::LocalOnly, 0, no_vis);
+    save_canvas_png(&c, &out.join("lyrics-before-first.png"));
+    let c = Canvas::new(340, 240, 96).unwrap();
+    render_lyrics::render_lyrics(&c, &pal, &dummy_inst(WidgetKind::Lyrics, 2, 2), None, 41_500, &synced, LyricsSource::LocalOnly, 0, no_vis);
     save_canvas_png(&c, &out.join("lyrics-synced.png"));
 
-    // 5. now-playing.png
+    // 5. now-playing.png & now-playing-noseek.png
     let c = Canvas::new(340, 170, 96).unwrap();
     let snap = MediaSnapshot {
         generation: 1, track_key: "k1".into(), title: "Midnight Drive".into(), artist: "Aurora Synth".into(),
         app_id: "YandexMusic".into(), playing: true, pos_ms: 82_000, len_ms: 215_000,
-        at_utc_ms: 0, can_seek: true, can_prev: true, can_next: true, can_play_pause: true,
-        cover_file: String::new(), output_name: "Headphones".into(),
+        can_seek: true, can_prev: true, can_next: true, can_play_pause: true,
+        output_name: "Headphones".into(), ..MediaSnapshot::default()
     };
     render_media::render_now_playing(&c, &pal, &dummy_inst(WidgetKind::NowPlaying, 2, 1), Some(&snap), 82_000, None, None, |i| {
         if i == 1 { HitVisual { hover_t: 1.0, pressed: false, focused: false } } else { HitVisual::default() }
     });
     save_canvas_png(&c, &out.join("now-playing.png"));
+    let c = Canvas::new(340, 170, 96).unwrap();
+    let noseek = MediaSnapshot {
+        generation: 2, track_key: "k2".into(), title: "Radio Stream".into(), artist: "Ambient FM".into(),
+        app_id: "chrome.exe".into(), playing: true, pos_ms: 14_000, len_ms: 0,
+        can_seek: false, can_prev: false, can_next: false, can_play_pause: true,
+        pinned_missing: true, ..MediaSnapshot::default()
+    };
+    render_media::render_now_playing(&c, &pal, &dummy_inst(WidgetKind::NowPlaying, 2, 1), Some(&noseek), 14_000, None, None, no_vis);
+    save_canvas_png(&c, &out.join("now-playing-noseek.png"));
 
     // 6. timer-calendar.png (side-by-side composite)
     let left = Canvas::new(320, 190, 96).unwrap();

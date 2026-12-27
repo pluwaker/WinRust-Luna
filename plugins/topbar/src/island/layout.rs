@@ -23,7 +23,7 @@ impl State {
 }
 
 pub(super) fn on() -> bool {
-    crate::opt(Opt::Island) != 0 || crate::luna::active()
+    !luna_events::edit_active() && (crate::opt(Opt::Island) != 0 || crate::luna::active())
 }
 pub(super) fn notch() -> bool {
     crate::opt(Opt::IslandNotch) != 0 || crate::luna::active()
@@ -263,6 +263,7 @@ pub(super) fn mmss(ms: i64) -> String {
 
 /// Where the track is now: a playing one has moved on since its position was read.
 pub(super) fn pos_now(m: &crate::quick::Media) -> i64 {
-    let on = if m.playing { crate::quick::wall_ms().saturating_sub(m.at) as i64 } else { 0 };
+    let rate = crate::luna::media_source::clamp_playback_rate(m.playback_rate as f64) as f64;
+    let on = if m.playing { (crate::quick::wall_ms().saturating_sub(m.at) as f64 * rate).round() as i64 } else { 0 };
     (m.pos + on).clamp(0, m.len.max(0))
 }

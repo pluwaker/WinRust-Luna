@@ -17,7 +17,7 @@ use windows_sys::Win32::{
 use super::{
     host::{CLASS_NAME, EditEvent, HOST, HOST_TIMER_ID, HWND_BOTTOM, lower_above_desktop, on_tick},
     host_input, host_notes,
-    host_paint::{find_info, handle_hit, paint_widget},
+    host_paint::{find_info, handle_hit, on_mouse_wheel, paint_widget},
     host_tip,
 };
 
@@ -144,6 +144,13 @@ unsafe extern "system" fn widget_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     if let Some(a) = host_input::on_lbutton_dblclk(&id, lx, ly) { handle_hit(h, &id, a); }
                 }
                 _ => {}
+            }
+            0
+        }
+        WM_MOUSEWHEEL => {
+            if let Some((id, ..)) = find_info(h) {
+                let delta = ((wp >> 16) & 0xFFFF) as i16 as i32;
+                if on_mouse_wheel(h, &id, delta) { paint_widget(&id); }
             }
             0
         }

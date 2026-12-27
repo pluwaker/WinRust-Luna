@@ -78,6 +78,7 @@ pub(crate) fn enter_edit(h: HWND) {
     SESSION.with_borrow_mut(|s| {
         *s = Some(SessionState { desktop_hwnd: h, draft: DraftEditor::enter(&profile), overlay: EditOverlay::default(), drag: None, error: None });
     });
+    luna::broadcast_cmd_lp(luna::CMD_EDIT_STATE, 1);
     topbar::show(h);
     super::super::sync(h);
 }
@@ -102,7 +103,8 @@ pub(crate) fn exit_edit(h: HWND, commit: bool) {
     popover::close();
     gallery::close();
     topbar::close();
-    SESSION.with_borrow_mut(|s| *s = None);
+    let was_active = SESSION.with_borrow_mut(|s| s.take().is_some());
+    if was_active { luna::broadcast_cmd_lp(luna::CMD_EDIT_STATE, 0); }
     let target = if !h.is_null() { h } else { desktop_hwnd() };
     if !target.is_null() { super::super::sync(target); }
 }
@@ -111,7 +113,8 @@ pub(crate) fn on_destroy() {
     popover::close();
     gallery::close();
     topbar::close();
-    SESSION.with_borrow_mut(|s| *s = None);
+    let was_active = SESSION.with_borrow_mut(|s| s.take().is_some());
+    if was_active { luna::broadcast_cmd_lp(luna::CMD_EDIT_STATE, 0); }
 }
 
 pub(crate) fn on_pointer_down(h: HWND, widget_id: &str, pt: POINT) {

@@ -59,9 +59,14 @@ fn handle_lyrics_import(widget_hwnd: HWND, track_key: &str) {
     }
 }
 
+fn handle_timer_done(_id: &str, _run_id: u64) {
+    luna::broadcast_cmd(luna::CMD_TIMER_DONE);
+}
+
 fn install_handlers() {
     widgets::set_edit_handler(Some(handle_edit_event));
     widgets::set_weather_setup_handler(Some(handle_weather_setup));
+    widgets::set_timer_done_handler(Some(handle_timer_done));
     widgets::set_photo_pick_handler(Some(handle_photo_pick));
     widgets::set_normal_context_handler(Some(handle_normal_context));
     widgets::set_lyrics_import_handler(Some(handle_lyrics_import));

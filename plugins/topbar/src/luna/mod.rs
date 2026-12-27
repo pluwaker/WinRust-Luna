@@ -8,6 +8,7 @@ mod capsule;
 mod capsule_draw;
 mod hit;
 pub(crate) mod media_pub;
+pub(crate) mod media_source;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static HIDDEN: AtomicBool = AtomicBool::new(false);
@@ -111,13 +112,20 @@ pub(crate) unsafe fn refresh() {
 pub(crate) unsafe fn on_ipc(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
     use winrust_common::luna as l;
     match wp {
-        l::CMD_RELOAD => { reload(hwnd); place(hwnd); InvalidateRect(hwnd, null(), 0); island::update(); }
+        l::CMD_RELOAD => { media_source::invalidate_prefs(); reload(hwnd); place(hwnd); InvalidateRect(hwnd, null(), 0); island::update(); }
+        l::CMD_EDIT_STATE => island::on_edit_state(lp != 0),
         l::CMD_MEDIA_PREV => quick::media(0),
         l::CMD_MEDIA_PLAY_PAUSE => quick::media(1),
         l::CMD_MEDIA_NEXT => quick::media(2),
         l::CMD_MEDIA_SEEK => quick::seek((lp as f32 / 1000.0).clamp(0.0, 1.0)),
         l::CMD_MEDIA_OPEN_SOURCE => quick::open_source(),
         l::CMD_MEDIA_NEXT_OUTPUT => island::next_output(),
+        l::CMD_MEDIA_PIN_SOURCE => {
+            media_source::on_pin_ipc(lp);
+            shared::spawn(quick::read_media);
+            island::update();
+        }
+        l::CMD_TIMER_DONE => island::on_timer_done(),
         _ => {}
     }
 }

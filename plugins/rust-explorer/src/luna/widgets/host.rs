@@ -78,6 +78,9 @@ pub(super) unsafe fn on_tick() {
     for content_id in STATE.with_borrow_mut(|s| s.flush_due_notes(None)) {
         repaint_where(|w| w.kind == WidgetKind::Notes && w.content_id == content_id);
     }
+    for lid in STATE.with_borrow_mut(|s| s.expire_lyrics_scrolls(std::time::Instant::now())) {
+        paint_widget(&lid);
+    }
     let fired = STATE.with_borrow_mut(|s| s.check_due_timers(weather::now_utc_ms()));
     if let Some(cb) = HOST.with_borrow(|h| h.timer_done) { for (id, run_id) in &fired { cb(id, *run_id); } }
     if sysmon::tick(false) { repaint_where(|w| w.kind == WidgetKind::CpuMemory); }

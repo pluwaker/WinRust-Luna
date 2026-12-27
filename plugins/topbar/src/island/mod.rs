@@ -22,6 +22,8 @@ mod draw;
 mod feed;
 mod gfx;
 mod layout;
+mod luna_events;
+mod luna_lyrics;
 mod luna_view;
 mod screens;
 mod surface;
@@ -35,6 +37,7 @@ use feed::{covered, poll_media, vol_glyph};
 use gfx::*;
 use layout::*;
 pub(crate) use layout::{alerting, alerts_enabled, hud_on, preview_size, SIZES};
+pub(crate) use luna_events::{on_edit_state, on_timer_done};
 use layout::hit;
 use surface::*;
 pub(crate) use surface::next_output;
@@ -111,6 +114,7 @@ enum Btn {
     Next,
     Mute,
     Output,
+    Lyrics,
     Shot,
     Timer,
     Date, // the date under the clock: opens the month

@@ -125,7 +125,7 @@ pub(crate) enum Op {
     Appearance(crate::look::Appearance),
     Gallery, // show or hide the standard WinRust styles below this row
     BarOpt(u8), // a %APPDATA% choice of topbar, see topbar_opts
-    BarFlag(u8), StartList, StartGroups, LunaToggle, LunaPreset, LunaEdit, LunaGallery, // topbar flag; Start list/groups; Luna profile
+    BarFlag(u8), StartList, StartGroups, LunaToggle, LunaPreset, LunaEdit, LunaGallery, LunaMediaSource, LunaLyricsSource, LunaTrace, // topbar flag; Start list/groups; Luna profile
     WinRustAutoUpdate, // turns WinRust's scheduled auto-update on/off
     WinRustNotifyOnly, // switch between silent auto-install and notify-before-install
     PictureScreen, PictureFit, LiveScreen, // which display "Choose a picture…", its fit mode, and the video rows act on

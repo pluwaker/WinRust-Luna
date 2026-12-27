@@ -223,6 +223,7 @@ pub(super) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
                     ST.with_borrow_mut(|s| s.vol = None); // its own doing: nothing to announce
                 }
                 Some((_, Btn::Output)) => next_output(),
+                Some((_, Btn::Lyrics)) => luna_lyrics::toggle(),
                 Some((_, Btn::Shot)) => {
                     // out of the picture first: the screen is copied as it is
                     ST.with_borrow_mut(|s| {
@@ -237,10 +238,7 @@ pub(super) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
                     let t = now();
                     s.timer_end = if s.timer_end == 0 { t + 300_000 } else { (s.timer_end + 300_000).min(t + 7_200_000) };
                 }),
-                Some((_, Btn::Source)) => {
-                    ST.with_borrow_mut(State::fold);
-                    crate::quick::open_source();
-                }
+                Some((_, Btn::Source)) => luna_lyrics::on_source_click(),
                 Some((_, Btn::Date)) => {
                     // the island folds away, and the month opens under where it rests (the line or the clock pill)
                     ST.with_borrow_mut(State::fold);
@@ -266,6 +264,11 @@ pub(super) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
                 s.dirty = true;
             });
             SetTimer(host, TIMER, FRAME_MS, None);
+            0
+        }
+        WM_KEYDOWN if wp == VK_ESCAPE as usize => {
+            ST.with_borrow_mut(State::fold);
+            SetTimer(h, TIMER, FRAME_MS, None);
             0
         }
         WM_SETCURSOR => luna_view::set_cursor(h),

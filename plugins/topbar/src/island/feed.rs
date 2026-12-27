@@ -147,7 +147,11 @@ pub(super) fn announce(glyph: &'static str, text: &str, ms: u64) {
     }
     let h = ST.with_borrow_mut(|s| {
         if !s.hwnd.is_null() {
-            s.flash(glyph, text.to_string(), -1, ms);
+            if crate::luna::active() {
+                let _ = luna_events::post_hud(s, luna_events::EventKind::Notification, glyph, text.to_string(), -1, ms, false);
+            } else {
+                s.flash(glyph, text.to_string(), -1, ms);
+            }
         }
         s.hwnd
     });

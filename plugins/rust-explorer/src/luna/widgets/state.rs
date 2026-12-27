@@ -1,5 +1,5 @@
 //! Shared runtime state, hit-target definitions, debounced notes saving, and timer persistence (B07–B09).
-use std::{cell::RefCell, collections::HashMap, time::Instant};
+use std::{cell::RefCell, collections::HashMap, time::{Duration, Instant}};
 use winrust_common::luna::store::{TimerState, load_timers, save_timers};
 use windows_sys::Win32::Foundation::RECT;
 use super::{super::data::{calendar, weather}, state_notes::NoteState};
@@ -30,7 +30,17 @@ pub(crate) enum HitAction {
     MediaOpenSource,
     LyricsImport,
     LyricsSourceToggle,
+    LyricsSeek(i64),
+    LyricsResumeAuto,
 }
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct LyricsScroll {
+    pub manual_offset: i32,
+    pub manual_until: Option<Instant>,
+}
+
+const LYRICS_PAUSE: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub(crate) struct HitRegion {
@@ -72,6 +82,7 @@ pub(crate) struct WidgetState {
     pub hits: HashMap<String, Vec<HitRegion>>,
     pub note_input_rects: HashMap<String, RECT>,
     pub note_row_rects: HashMap<String, Vec<(u64, RECT)>>,
+    pub lyrics_scroll: HashMap<String, LyricsScroll>,
     pub active_page: u8,
     pub compact: bool,
 }
@@ -91,9 +102,25 @@ impl WidgetState {
             hits: HashMap::new(),
             note_input_rects: HashMap::new(),
             note_row_rects: HashMap::new(),
+            lyrics_scroll: HashMap::new(),
             active_page: 0,
             compact: false,
         }
+    }
+
+    pub(crate) fn lyrics_offset(&self, id: &str, now: Instant) -> i32 {
+        self.lyrics_scroll.get(id).filter(|s| s.manual_until.is_some_and(|u| u > now)).map_or(0, |s| s.manual_offset)
+    }
+
+    pub(crate) fn set_lyrics_scroll(&mut self, id: &str, offset: i32) {
+        if offset == 0 { self.lyrics_scroll.remove(id); return; }
+        self.lyrics_scroll.insert(id.to_string(), LyricsScroll { manual_offset: offset, manual_until: Some(Instant::now() + LYRICS_PAUSE) });
+    }
+
+    pub(crate) fn expire_lyrics_scrolls(&mut self, now: Instant) -> Vec<String> {
+        let gone: Vec<String> = self.lyrics_scroll.iter().filter(|(_, s)| s.manual_until.is_some_and(|u| u <= now)).map(|(k, _)| k.clone()).collect();
+        for k in &gone { self.lyrics_scroll.remove(k); }
+        gone
     }
 
     pub(crate) fn ensure_notes(&mut self, content_id: &str) -> &mut NoteState {
@@ -102,23 +129,10 @@ impl WidgetState {
         entry.load_with(key, None);
         entry
     }
-
-    pub(crate) fn add_note(&mut self, content_id: &str, text: &str) -> bool {
-        self.ensure_notes(content_id).add(text)
-    }
-
-    pub(crate) fn toggle_note(&mut self, content_id: &str, item_id: u64) -> bool {
-        self.ensure_notes(content_id).toggle(item_id)
-    }
-
-    pub(crate) fn edit_note(&mut self, content_id: &str, item_id: u64, text: &str) -> bool {
-        self.ensure_notes(content_id).edit(item_id, text)
-    }
-
-    pub(crate) fn delete_note(&mut self, content_id: &str, item_id: u64) -> bool {
-        self.ensure_notes(content_id).delete(item_id)
-    }
-
+    pub(crate) fn add_note(&mut self, content_id: &str, text: &str) -> bool { self.ensure_notes(content_id).add(text) }
+    pub(crate) fn toggle_note(&mut self, content_id: &str, item_id: u64) -> bool { self.ensure_notes(content_id).toggle(item_id) }
+    pub(crate) fn edit_note(&mut self, content_id: &str, item_id: u64, text: &str) -> bool { self.ensure_notes(content_id).edit(item_id, text) }
+    pub(crate) fn delete_note(&mut self, content_id: &str, item_id: u64) -> bool { self.ensure_notes(content_id).delete(item_id) }
     pub(crate) fn note_item_text(&mut self, content_id: &str, item_id: u64) -> Option<String> {
         self.ensure_notes(content_id).items.iter().find(|i| i.id == item_id).map(|i| i.text.clone())
     }

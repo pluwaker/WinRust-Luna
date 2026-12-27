@@ -198,6 +198,9 @@ pub(super) unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
         Op::LunaPreset => luna::switch_preset(),
         Op::LunaEdit => luna::open_edit(),
         Op::LunaGallery => luna::open_gallery(),
+        Op::LunaMediaSource => luna::cycle_media_source(),
+        Op::LunaLyricsSource => luna::cycle_lyrics_source(),
+        Op::LunaTrace => luna::toggle_trace(),
         _ => {}
     }
 }

@@ -1,7 +1,7 @@
 //! Per-widget layered painting and normal-mode `HitAction` dispatch.
 #![allow(unsafe_op_in_unsafe_fn)]
 use winrust_common::{
-    luna::{self, CMD_MEDIA_NEXT, CMD_MEDIA_OPEN_SOURCE, CMD_MEDIA_PLAY_PAUSE, CMD_MEDIA_PREV, WidgetKind, lyrics::LyricsSource, tokens},
+    luna::{self, CMD_MEDIA_NEXT, CMD_MEDIA_OPEN_SOURCE, CMD_MEDIA_PLAY_PAUSE, CMD_MEDIA_PREV, CMD_MEDIA_SEEK, WidgetKind, lyrics::{self, LyricsData, LyricsSource}, tokens},
     t,
 };
 use windows_sys::Win32::{
@@ -99,7 +99,8 @@ pub(super) unsafe fn paint_widget(id: &str) {
             let snap = media::snapshot();
             let status = media::lyrics_status();
             let source = media::lyrics_source();
-            hits = render_lyrics::render_lyrics(&c, &pal, &inst, snap.as_ref(), media::current_pos_ms(), &status, source, vis);
+            let scroll = STATE.with_borrow(|s| s.lyrics_offset(id, std::time::Instant::now()));
+            hits = render_lyrics::render_lyrics(&c, &pal, &inst, snap.as_ref(), media::current_pos_ms(), &status, source, scroll, vis);
         }
     }
 
@@ -169,10 +170,42 @@ pub(super) unsafe fn handle_hit(hwnd: HWND, id: &str, action: HitAction) {
             media::set_lyrics_source(next);
             paint_widget(id);
         }
+        HitAction::LyricsSeek(at_ms) => {
+            if let Some(s) = media::snapshot().filter(|m| m.can_seek && m.len_ms > 0) {
+                if let Some(pm) = render_lyrics::seek_permille(at_ms, s.len_ms) {
+                    luna::broadcast_cmd_lp(CMD_MEDIA_SEEK, pm as isize);
+                }
+            }
+        }
+        HitAction::LyricsResumeAuto => {
+            STATE.with_borrow_mut(|s| s.set_lyrics_scroll(id, 0));
+            paint_widget(id);
+        }
         HitAction::PageSwitch(page) => {
             set_active_page(page);
             let snapshot = HOST.with_borrow(|h| h.profile.clone().map(|p| (h.desktop_hwnd, p, h.edit.clone())));
             if let Some((desk, prof, ed)) = snapshot { sync(desk, &prof, ed.as_ref()); }
         }
     }
+}
+
+pub(super) unsafe fn on_mouse_wheel(hwnd: HWND, id: &str, delta: i32) -> bool {
+    let Some((_, WidgetKind::Lyrics, ..)) = find_info(hwnd) else { return false; };
+    let Some((h_px, dpi)) = HOST.with_borrow(|h| h.wins.get(id).map(|w| (w.rect[3] - w.rect[1], w.dpi))) else { return false; };
+    let (len, active, is_synced) = match media::lyrics_status() {
+        media::LyricsStatus::Found { data: LyricsData::Synced(lines), .. } => {
+            (lines.len(), lyrics::active_line_index(&lines, media::current_pos_ms()), true)
+        }
+        media::LyricsStatus::Found { data: LyricsData::Plain(lines), .. } => (lines.len(), None, false),
+        _ => return false,
+    };
+    let step = if delta == 0 { 0 } else if delta.abs() < 120 { if delta > 0 { -1 } else { 1 } } else { -(delta / 120) };
+    let visible = render_lyrics::lyrics_visible_lines(h_px, dpi, is_synced);
+    let now = std::time::Instant::now();
+    STATE.with_borrow_mut(|s| {
+        let cur = s.lyrics_offset(id, now);
+        let next = render_lyrics::clamp_lyrics_offset(len, active, visible, cur + step);
+        s.set_lyrics_scroll(id, next);
+        next != cur
+    })
 }
