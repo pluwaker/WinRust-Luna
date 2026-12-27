@@ -138,6 +138,7 @@ pub(crate) unsafe fn paint(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     draw_widgets(dc, &l, top, bot);
     paint_power(dc, &l, hot, f_glyph, |s, len| RECT { left: s, top, right: s + len, bottom: bot });
     let tb = RECT { left: l.sys.0, top, right: l.sys.1, bottom: bot };
+    if l.sys.1 > l.sys.0 {
     let (st, vink) = status();
     wash(dc, cell(tb.left, st.lang), lit(LANG, hot == LANG), sc(8));
     let grp = RECT { left: tb.left + st.pill, top, right: tb.right, bottom: bot };
@@ -197,6 +198,7 @@ pub(crate) unsafe fn paint(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             text(dc, &format!("{}%", d.pct), RECT { left: tb.left + slot.pct, top, right: tb.right + sc(40), bottom: bot }, if d.pct <= 15 { BAD } else { ink }, DT_LEFT | DT_NOCLIP);
         }
     }
+    }
     // the bell: lit in the accent with their number when notifications wait
     let bw = bell_w();
     if bw > 0 {
@@ -217,7 +219,7 @@ pub(crate) unsafe fn paint(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
         }
     }
     // the clock: the time and the date on one line
-    if opt(Opt::NoClock) != 0 || second::hides().clock {
+    if l.clock.1 <= l.clock.0 || opt(Opt::NoClock) != 0 || second::hides().clock {
         return winrust_common::dwrite::finish_text_frame();
     }
     let cb = cell(l.clock.0, l.clock.1 - l.clock.0);

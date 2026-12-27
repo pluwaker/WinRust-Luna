@@ -1,10 +1,9 @@
-//! Desktop profile (Luna M1) controls on Personalization.
+//! Desktop profile (Luna M2) controls on Personalization.
 
 use super::*;
 use winrust_common::luna as ln;
 
 const PROFILE_ID: &str = "luna05";
-const SECTION_LEN: usize = 4;
 
 fn heading() -> &'static str {
     t!("Профили рабочего стола", "Desktop profiles", ar: "ملفات تعريف سطح المكتب", ja: "デスクトップ プロファイル", pt: "Perfis da área de trabalho", zh: "桌面配置文件", es: "Perfiles de escritorio", de: "Desktop-Profile", fr: "Profils de bureau", tr: "Masaüstü profilleri", tw: "桌面設定檔", ko: "바탕 화면 프로필", uk: "Профілі робочого стола", pl: "Profile pulpitu")
@@ -24,6 +23,46 @@ fn desktop_host_active() -> bool {
 
 fn native_desktop_enabled() -> bool {
     sys::dword(HKEY_CURRENT_USER, r"Software\rs-shell", "NativeDesktop") == Some(1)
+}
+
+fn side_label(side: &str) -> &'static str {
+    match side.trim().to_ascii_lowercase().as_str() {
+        "top" => t!("сверху", "top", ar: "أعلى", ja: "上", pt: "superior", zh: "顶部", es: "arriba", de: "oben", fr: "haut", tr: "üst", tw: "頂部", ko: "위쪽", uk: "згори", pl: "góra"),
+        "left" => t!("слева", "left", ar: "يسار", ja: "左", pt: "esquerda", zh: "左侧", es: "izquierda", de: "links", fr: "gauche", tr: "sol", tw: "左側", ko: "왼쪽", uk: "ліворуч", pl: "lewa"),
+        "right" => t!("справа", "right", ar: "يمين", ja: "右", pt: "direita", zh: "右侧", es: "derecha", de: "rechts", fr: "droite", tr: "sağ", tw: "右側", ko: "오른쪽", uk: "праворуч", pl: "prawa"),
+        "" => t!("по умолчанию", "default", ar: "افتراضي", ja: "既定", pt: "padrão", zh: "默认", es: "predeterminado", de: "Standard", fr: "défaut", tr: "varsayılan", tw: "預設", ko: "기본", uk: "за замовчуванням", pl: "domyślnie"),
+        _ => t!("снизу", "bottom", ar: "أسفل", ja: "下", pt: "inferior", zh: "底部", es: "abajo", de: "unten", fr: "bas", tr: "alt", tw: "底部", ko: "아래쪽", uk: "знизу", pl: "dół"),
+    }
+}
+
+/// Pure A02 rollback summary describing the saved pre-Luna snapshot restored on toggle off.
+pub(crate) fn rollback_summary(prev: Option<&ln::PrevSnapshot>) -> Option<String> {
+    let p = prev?;
+    let style = if p.style.trim().is_empty() { "normal" } else { p.style.trim() };
+    let opacity = p.bar_opacity.min(100);
+    let side = side_label(&p.side);
+    let layout = if p.floating {
+        t!("плавающая", "floating", ar: "عائم", ja: "フローティング", pt: "flutuante", zh: "悬浮", es: "flotante", de: "schwebend", fr: "flottante", tr: "yüzen", tw: "浮動", ko: "플로팅", uk: "плаваюча", pl: "pływający")
+    } else {
+        t!("у края", "docked", ar: "مثبّت", ja: "固定", pt: "encaixada", zh: "停靠", es: "acoplada", de: "angedockt", fr: "ancrée", tr: "sabit", tw: "停靠", ko: "고정", uk: "біля краю", pl: "zadokowany")
+    };
+    Some(tf!(
+        "{}, {}%, {}, {}",
+        "{}, {}%, {}, {}",
+        ar: "{}، {}%، {}، {}",
+        ja: "{}、{}%、{}、{}",
+        pt: "{}, {}%, {}, {}",
+        zh: "{}，{}%，{}，{}",
+        es: "{}, {}%, {}, {}",
+        de: "{}, {} %, {}, {}",
+        fr: "{}, {} %, {}, {}",
+        tr: "{}, %{}, {}, {}",
+        tw: "{}，{}%，{}，{}",
+        ko: "{}, {}%, {}, {}",
+        uk: "{}, {}%, {}, {}",
+        pl: "{}, {}%, {}, {}",
+        style, opacity, layout, side
+    ))
 }
 
 /// Pure A03 status text describing whether desktop widget cards can appear on the active host.
@@ -46,12 +85,13 @@ fn clock_hint(enabled: bool) -> &'static str {
 }
 
 pub(crate) fn rows() -> Vec<Row> {
-    let on = ln::enabled();
+    let profile = ln::load();
+    let on = profile.enabled;
     let status = status_text(desktop_host_active(), native_desktop_enabled());
-    vec![
+    let mut out = vec![
         Row::Header(heading().into()),
         Row::Switch(
-            t!("Профиль Luna (M1)", "Luna profile (M1)", ar: "ملف Luna (M1)", ja: "Luna プロファイル (M1)", pt: "Perfil Luna (M1)", zh: "Luna 配置文件 (M1)", es: "Perfil Luna (M1)", de: "Luna-Profil (M1)", fr: "Profil Luna (M1)", tr: "Luna profili (M1)", tw: "Luna 設定檔 (M1)", ko: "Luna 프로필 (M1)", uk: "Профіль Luna (M1)", pl: "Profil Luna (M1)").into(),
+            t!("Профиль Luna", "Luna profile", ar: "ملف Luna", ja: "Luna プロファイル", pt: "Perfil Luna", zh: "Luna 配置文件", es: "Perfil Luna", de: "Luna-Profil", fr: "Profil Luna", tr: "Luna profili", tw: "Luna 設定檔", ko: "Luna 프로필", uk: "Профіль Luna", pl: "Profil Luna").into(),
             luna_on,
             Op::LunaToggle,
         ),
@@ -67,7 +107,20 @@ pub(crate) fn rows() -> Vec<Row> {
             t!("Состояние рабочего стола", "Desktop status", ar: "حالة سطح المكتب", ja: "デスクトップの状態", pt: "Status da área de trabalho", zh: "桌面状态", es: "Estado del escritorio", de: "Desktop-Status", fr: "État du bureau", tr: "Masaüstü durumu", tw: "桌面狀態", ko: "바탕 화면 상태", uk: "Стан робочого стола", pl: "Stan pulpitu").into(),
             status.into(),
         ),
-    ]
+    ];
+    if on {
+        out.push(Row::Info(
+            t!("Раскладка панелей", "Bar layout", ar: "تخطيط الأشرطة", ja: "バーの配置", pt: "Layout das barras", zh: "栏布局", es: "Diseño de barras", de: "Leistenlayout", fr: "Disposition des barres", tr: "Çubuk düzeni", tw: "工具列版面", ko: "표시줄 레이아웃", uk: "Розташування панелей", pl: "Układ pasków").into(),
+            t!("Док и капсула сверху; доп. мониторы со своими индикаторами", "Dock + top-right capsule; secondary monitors keep theirs", ar: "الشريط والكبسولة بالأعلى؛ الشاشات الثانوية تحتفظ بمؤشراتها", ja: "ドック＋右上カプセル（副モニターは個別表示）", pt: "Dock + cápsula superior; monitores extras mantêm os seus", zh: "程序坞＋右上胶囊；副屏保留各自指示器", es: "Dock + cápsula superior; monitores extras conservan los suyos", de: "Dock + Kapsel oben rechts; Nebenmonitore behalten eigene", fr: "Dock + capsule en haut ; écrans secondaires inchangés", tr: "Dock + sağ üst kapsül; ikincil ekranlar kendininkini korur", tw: "Dock＋右上膠囊；副螢幕保留各自指示器", ko: "도크 + 우상단 캡슐, 보조 모니터는 개별 유지", uk: "Док і капсула зверху; дод. монітори мають власні", pl: "Dok + kapsuła u góry; dodatkowe monitory mają własne").into(),
+        ));
+        if let Some(summary) = rollback_summary(profile.prev.as_ref()) {
+            out.push(Row::Info(
+                t!("Откат к стилю", "Rollback target", ar: "هدف التراجع", ja: "復元対象", pt: "Alvo de reversão", zh: "回滚目标", es: "Destino al revertir", de: "Rücksetzziel", fr: "Cible de retour", tr: "Geri alma hedefi", tw: "還原目標", ko: "복원 대상", uk: "Відкат до стилю", pl: "Cel przywracania").into(),
+                summary,
+            ));
+        }
+    }
+    out
 }
 
 pub(crate) fn toggle() {
@@ -98,10 +151,8 @@ pub(crate) fn toggle_clock() {
 
 fn update_section(rows: &mut Vec<Row>, fresh: Vec<Row>) -> bool {
     let Some(i) = rows.iter().position(|r| matches!(r, Row::Header(s) if s == heading())) else { return false };
-    if i + SECTION_LEN > rows.len() {
-        return false;
-    }
-    rows.splice(i..i + SECTION_LEN, fresh);
+    let end = rows[i + 1..].iter().position(|r| matches!(r, Row::Header(_))).map_or(rows.len(), |off| i + 1 + off);
+    rows.splice(i..end, fresh);
     true
 }
 
@@ -111,7 +162,21 @@ pub(crate) fn sync() -> bool {
     APP.with_borrow_mut(|a| {
         let head = heading();
         let Some(i) = a.pages.iter().position(|p| p.rows.iter().any(|r| matches!(r, Row::Header(s) if s == head))) else { return false };
-        update_section(&mut a.pages[i].rows, fresh) && !a.home && i == a.page
+        let old_len = a.pages[i].rows.len();
+        if !update_section(&mut a.pages[i].rows, fresh) {
+            return false;
+        }
+        let len_changed = a.pages[i].rows.len() != old_len;
+        if len_changed {
+            a.nav_hover = None;
+        }
+        if a.home || i != a.page {
+            return false;
+        }
+        if len_changed {
+            (a.hover, a.keyed, a.pick, a.found, a.armed) = (None, None, None, None, None);
+        }
+        true
     })
 }
 
@@ -131,5 +196,55 @@ mod tests {
         assert_eq!(native, native_no_host, "NativeDesktop overrides an active rs-desktop host");
         assert!(no_host.contains("rs-desktop"));
         assert!(native.contains("NativeDesktop"));
+    }
+
+    #[test]
+    fn rollback_summary_handles_some_and_none() {
+        assert_eq!(rollback_summary(None), None);
+
+        let docked = ln::PrevSnapshot {
+            style: "normal".into(),
+            floating: false,
+            side: "bottom".into(),
+            bar_opacity: 85,
+            corners: "round".into(),
+        };
+        let s = rollback_summary(Some(&docked)).unwrap();
+        assert!(s.contains("normal"));
+        assert!(s.contains("85%"));
+
+        let floating = ln::PrevSnapshot {
+            style: "oxid".into(),
+            floating: true,
+            side: "top".into(),
+            bar_opacity: 120,
+            corners: "square".into(),
+        };
+        let f = rollback_summary(Some(&floating)).unwrap();
+        assert!(f.contains("oxid"));
+        assert!(f.contains("100%"), "opacity should clamp to 100%");
+        assert_ne!(s, f);
+    }
+
+    #[test]
+    fn update_section_handles_variable_row_counts() {
+        let mut page = vec![
+            Row::Header(heading().into()),
+            Row::Info("a".into(), "1".into()),
+            Row::Info("b".into(), "2".into()),
+            Row::Header("Next".into()),
+            Row::Info("keep".into(), "ok".into()),
+        ];
+        let expanded = vec![
+            Row::Header(heading().into()),
+            Row::Info("x".into(), "1".into()),
+            Row::Info("y".into(), "2".into()),
+            Row::Info("z".into(), "3".into()),
+            Row::Info("w".into(), "4".into()),
+        ];
+        assert!(update_section(&mut page, expanded));
+        assert_eq!(page.len(), 7);
+        assert!(matches!(&page[5], Row::Header(s) if s == "Next"));
+        assert!(matches!(&page[6], Row::Info(l, _) if l == "keep"));
     }
 }

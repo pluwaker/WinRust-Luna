@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use winrust_common::luna::{layout, tokens};
 
 mod capsule;
+mod capsule_draw;
+mod hit;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static HIDDEN: AtomicBool = AtomicBool::new(false);
@@ -65,6 +67,7 @@ pub(crate) unsafe fn reload(hwnd: HWND) {
     ACTIVE.store(on, Relaxed);
     if !on {
         HIDDEN.store(false, Relaxed);
+        fly::close_if_capsule();
         capsule::destroy();
         return;
     }
@@ -76,7 +79,15 @@ pub(crate) unsafe fn reload(hwnd: HWND) {
 /// Shows or hides the Luna status capsule for fullscreen transitions without destroying it.
 pub(crate) unsafe fn sync_visibility(hidden: bool) {
     HIDDEN.store(hidden, Relaxed);
+    if hidden {
+        fly::close_if_capsule();
+    }
     capsule::sync_visibility(active(), hidden);
+}
+
+/// Whether screen point `pt` (physical PMv2 coordinates) lies inside the visible Luna status capsule.
+pub(crate) unsafe fn point_in_capsule(pt: POINT) -> bool {
+    active() && !HIDDEN.load(Relaxed) && capsule::point_in_window(pt)
 }
 
 /// Refreshes the status capsule if Luna is active and any displayed state (time, layout, volume, net, monitor, DPI) changed.
@@ -90,6 +101,7 @@ pub(crate) unsafe fn refresh() {
 pub(crate) unsafe fn on_destroy() {
     ACTIVE.store(false, Relaxed);
     HIDDEN.store(false, Relaxed);
+    fly::close_if_capsule();
     capsule::destroy();
 }
 
@@ -155,5 +167,14 @@ mod tests {
         assert_eq!(dpi_from_scale(1.5), 144);
         assert_eq!(dpi_from_scale(0.0), 96);
         assert_eq!(dpi_from_scale(f32::NAN), 96);
+    }
+
+    #[test]
+    fn bottom_dock_suppresses_status_only_on_primary_bottom_luna_bar() {
+        assert!(!luna_moves_status_for(false, false, false, false));
+        assert!(luna_moves_status_for(true, false, false, false));
+        assert!(!luna_moves_status_for(true, true, false, false)); // vertical side bar keeps own status
+        assert!(!luna_moves_status_for(true, false, true, false)); // top bar keeps own status
+        assert!(!luna_moves_status_for(true, false, false, true)); // secondary monitor bar keeps own clock/status
     }
 }

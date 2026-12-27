@@ -253,7 +253,7 @@ thread_local! {
 
 /// The notification bell's width: wider when it shows a number (0 when it is switched off).
 pub(crate) fn bell_w() -> i32 {
-    if !i18n::style::glass_cfg().bell { 0 } else if NOTES.get() > 0 { sc(50) } else { sc(34) }
+    if !i18n::style::glass_cfg().bell || luna_moves_status() { 0 } else if NOTES.get() > 0 { sc(50) } else { sc(34) }
 }
 
 /// The bell's left edge: it stands left of the clock.

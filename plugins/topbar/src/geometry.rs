@@ -173,9 +173,18 @@ pub(super) fn bar_h() -> i32 {
     if vert() { sc(fit::side_width(d, side_titles())) } else { sc(BAR_H + d) }
 }
 
+/// True when Luna moves the primary bottom dock's status indicators and clock into the top-right capsule.
+/// Secondary monitor bars keep their own clock and indicators (`second::lent()` is true while borrowing this code).
+pub(super) fn luna_moves_status() -> bool {
+    luna_moves_status_for(luna::active(), vert(), at_top(), second::lent())
+}
+
+pub(super) fn luna_moves_status_for(luna_on: bool, vertical: bool, top: bool, secondary: bool) -> bool {
+    luna_on && !vertical && !top && !secondary
+}
+
 pub(super) fn lang_slot() -> i32 {
-    // topbar-no-lang.txt = 1: no label, and no slot for it either (paint() and the hit test then skip it).
-    if opt(Opt::NoLang) != 0 {
+    if luna_moves_status() || opt(Opt::NoLang) != 0 {
         return 0;
     }
     // A single CJK layout indicator needs less room than a three-letter tag.
@@ -184,17 +193,20 @@ pub(super) fn lang_slot() -> i32 {
 
 /// The network icon's slot, 0 when it is hidden (topbar-no-network.txt).
 pub(super) fn net_slot() -> i32 {
-    if opt(Opt::NoNet) != 0 { 0 } else { SYS_WIFI }
+    if luna_moves_status() || opt(Opt::NoNet) != 0 { 0 } else { SYS_WIFI }
 }
 
 /// The sound icon's slot, 0 when it is hidden (topbar-no-sound.txt).
 pub(super) fn vol_slot() -> i32 {
-    if opt(Opt::NoSound) != 0 { 0 } else { SYS_VOL }
+    if luna_moves_status() || opt(Opt::NoSound) != 0 { 0 } else { SYS_VOL }
 }
 
 /// The width of the right group: exactly what paint() draws at those offsets. A wider slot was a hole between the
 /// volume icon and the clock (and a click on empty space opened the battery panel).
 pub(super) fn sys_w() -> i32 {
+    if luna_moves_status() {
+        return 0;
+    }
     if mac_dock() {
         return unsafe { mac::status().0.w }; // the Oxid dock lays the group out by its symbols' ink
     }
@@ -212,7 +224,7 @@ pub(super) unsafe fn text_size(dc: HDC, f: HFONT, s: &str) -> (i32, i32) {
 /// The clock cell: along a horizontal bar, the wider of the time and the date in the bar's own fonts (with equal air on
 /// both sides); along a vertical side bar, the stacked clock height.
 pub(super) fn clock_w() -> i32 {
-    if opt(Opt::NoClock) != 0 || second::hides().clock {
+    if luna_moves_status() || opt(Opt::NoClock) != 0 || second::hides().clock {
         return 0;
     }
     if vert() {

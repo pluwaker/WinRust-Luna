@@ -213,6 +213,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
             barmon::apply();
             apply_main_scale(s);
             place(hwnd);
+            luna::refresh();
         }
         WM_DISPLAYCHANGE => {
             snapview::invalidate_monitors();

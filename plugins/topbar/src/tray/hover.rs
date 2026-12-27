@@ -19,6 +19,10 @@ pub(crate) struct Anchor {
 }
 
 impl Anchor {
+    pub(crate) fn below(rect: RECT, gap: i32) -> Self {
+        Self::new(rect, rect, false, gap)
+    }
+
     fn new(icon: RECT, surface: RECT, vertical: bool, gap: i32) -> Self {
         let avoid = RECT { left: surface.left - gap, top: surface.top - gap,
             right: surface.right + gap, bottom: surface.bottom + gap };

@@ -140,38 +140,57 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
         // topbar is system-DPI-aware, so after a live display-scale change barmon::rect() is virtualized while
         // the flyout window itself runs in physical pixels at the new DPI.
         let w7 = crate::start_win7() && k == Kind::Start;
+        let pending_anchor = anchor::take_pending();
         let hw = at_main_bar(|mon, sys_mon| {
             let [ml, mt, mr, mb] = mon;
             let (sw, sh) = (mr - ml, mb - mt);
             let bh = bar_h();
             let bar_top_y = if at_top() { mt } else { mb - bh - dock_gap() };
             let room = if vert() { sh - sc(16) } else if at_top() { sh - bh - sc(16) } else { bar_top_y - mt - sc(16) };
-            BAR_ROOM.set(room.max(1));
+            let work = pending_anchor.map(|_| anchor::main_work_area(mon));
+            if let Some(work) = work {
+                BAR_ROOM.set((work[3] - work[1] - sc(16)).max(1));
+            } else {
+                BAR_ROOM.set(room.max(1));
+            }
             let (w, h) = size(k);
             let (w, h) = (sc(w), sc(h));
-            let x = if vert() {
-                if i18n::style::side() == i18n::style::Side::Left { ml + bh + sc(8) } else { mr - bh - sc(8) - w }
+            let (x, fy, anchor_top) = if let (Some(a), Some(work)) = (pending_anchor, work) {
+                let mapped = [
+                    map_coord(a[0], sys_mon[0], sys_mon[2], ml, mr),
+                    map_coord(a[1], sys_mon[1], sys_mon[3], mt, mb),
+                    map_coord(a[2], sys_mon[0], sys_mon[2], ml, mr),
+                    map_coord(a[3], sys_mon[1], sys_mon[3], mt, mb),
+                ];
+                let r = anchor::below_rect(mapped, work, w, h, sc(8), sc(8));
+                anchor::mark_capsule();
+                (r[0], r[1], true)
             } else {
-                let bx = map_coord(sys_bx, sys_mon[0], sys_mon[2], ml, mr);
-                let br = map_coord(sys_bx + sys_bw, sys_mon[0], sys_mon[2], ml, mr);
-                let bw = (br - bx).max(1);
-                let menu_x = map_coord(MENU_X.get(), sys_mon[0], sys_mon[2], ml, mr) - w / 2;
-                // Win7 Start hugs the screen's left edge; the other flyouts keep their 8 px air.
-                ml + flyout_x(k, w, sw, bx - ml, bw, opens_at_left(k), menu_x - ml, if w7 { 0 } else { sc(8) })
-            };
-            // min/max, not clamp: a page taller than the screen (the bar page at 150 %) made clamp panic and the menu never
-            // showed on a side bar (#271)
-            let fy = if vert() && k == Kind::Menu {
-                let menu_y = map_coord(MENU_X.get(), sys_mon[1], sys_mon[3], mt, mb);
-                (menu_y - h / 2).min(mb - h - sc(8)).max(mt + sc(8))
-            } else if vert() && k == Kind::Start {
-                side_start_y(map_coord(sys_start_y, sys_mon[1], sys_mon[3], mt, mb), h, mt, mb, sc(8)) // beside its button (#1641)
-            } else if vert() {
-                (mb - sc(8) - h).max(mt + sc(8))
-            } else if at_top() {
-                mt + bh + if w7 { 0 } else { sc(8) }
-            } else {
-                (bar_top_y - if w7 { 0 } else { sc(8) } - h).max(mt + sc(8))
+                let x = if vert() {
+                    if i18n::style::side() == i18n::style::Side::Left { ml + bh + sc(8) } else { mr - bh - sc(8) - w }
+                } else {
+                    let bx = map_coord(sys_bx, sys_mon[0], sys_mon[2], ml, mr);
+                    let br = map_coord(sys_bx + sys_bw, sys_mon[0], sys_mon[2], ml, mr);
+                    let bw = (br - bx).max(1);
+                    let menu_x = map_coord(MENU_X.get(), sys_mon[0], sys_mon[2], ml, mr) - w / 2;
+                    // Win7 Start hugs the screen's left edge; the other flyouts keep their 8 px air.
+                    ml + flyout_x(k, w, sw, bx - ml, bw, opens_at_left(k), menu_x - ml, if w7 { 0 } else { sc(8) })
+                };
+                // min/max, not clamp: a page taller than the screen (the bar page at 150 %) made clamp panic and the menu never
+                // showed on a side bar (#271)
+                let fy = if vert() && k == Kind::Menu {
+                    let menu_y = map_coord(MENU_X.get(), sys_mon[1], sys_mon[3], mt, mb);
+                    (menu_y - h / 2).min(mb - h - sc(8)).max(mt + sc(8))
+                } else if vert() && k == Kind::Start {
+                    side_start_y(map_coord(sys_start_y, sys_mon[1], sys_mon[3], mt, mb), h, mt, mb, sc(8)) // beside its button (#1641)
+                } else if vert() {
+                    (mb - sc(8) - h).max(mt + sc(8))
+                } else if at_top() {
+                    mt + bh + if w7 { 0 } else { sc(8) }
+                } else {
+                    (bar_top_y - if w7 { 0 } else { sc(8) } - h).max(mt + sc(8))
+                };
+                (x, fy, at_top())
             };
             let hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | if glass { 0 } else { WS_EX_LAYERED }, class.as_ptr(), null(), WS_POPUP, x, if animate { fy + sc(14) } else { fy }, w, h, null_mut(), null_mut(), GetModuleHandleW(null()), null());
             if hw.is_null() { return null_mut(); }
@@ -197,7 +216,7 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
                 }
             }
             FIN.set((x, fy));
-            FIN_TOP.set(at_top());
+            FIN_TOP.set(anchor_top);
             T0.set(now_ms());
             ICON_WAIT.set(false);
             if !glass {

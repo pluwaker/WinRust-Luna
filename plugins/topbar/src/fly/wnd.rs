@@ -22,7 +22,7 @@ pub(super) unsafe fn point_in_window(w: HWND, pt: POINT) -> bool {
 
 pub(super) unsafe fn point_in_any_bar(pt: POINT) -> bool {
     point_in_window(BAR.load(Relaxed) as HWND, pt)
-        || crate::second::bars().into_iter().any(|(b, _)| point_in_window(b, pt))
+        || crate::second::bars().into_iter().any(|(b, _)| point_in_window(b, pt)) || crate::luna::point_in_capsule(pt)
 }
 
 unsafe extern "system" fn nofg_mouse_hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
