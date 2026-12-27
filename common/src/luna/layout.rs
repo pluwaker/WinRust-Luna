@@ -89,7 +89,7 @@ pub fn clock_card_rect(mon: [i32; 4], dpi: u32) -> [i32; 4] {
     [mon[0] + dip_to_px(left_dip, dpi), mon[1] + dip_to_px(top_dip, dpi), mon[0] + dip_to_px(right_dip, dpi), mon[1] + dip_to_px(bottom_dip, dpi)]
 }
 
-/// Physical `[left, top, right, bottom]` rect for the top-right status capsule (`top=12, right=20, h=40` DIP).
+/// Physical `[left, top, right, bottom]` rect for the top-right status capsule (`top=0, right=20, h=40` DIP).
 pub fn status_capsule_rect(mon: [i32; 4], dpi: u32, width_dip: i32) -> [i32; 4] {
     let right = (mon[2] - dip_to_px(SYS_CAP_RIGHT, dpi)).clamp(mon[0], mon[2]);
     let left = (right - dip_to_px(width_dip.max(0), dpi)).clamp(mon[0], right);
@@ -158,7 +158,7 @@ mod tests {
         assert_eq!(dip_to_px(100, 0), 100);
         assert_eq!(dip_to_px(164, 120), 205);
         assert_eq!(clock_card_rect([0, 0, 1920, 1080], 96), [1552, 100, 1896, 264]);
-        assert_eq!(status_capsule_rect([0, 0, 1920, 1080], 96, 220), [1680, 12, 1900, 52]);
+        assert_eq!(status_capsule_rect([0, 0, 1920, 1080], 96, 220), [1680, 0, 1900, 40]);
         assert_eq!(dual_edge_work_area([0, 0, 1920, 1080], 64, 80), [0, 64, 1920, 1000]);
         assert_eq!(dual_edge_work_area([0, 0, 800, 100], 500, 500), [0, 100, 800, 100]);
     }

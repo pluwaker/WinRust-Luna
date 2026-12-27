@@ -62,9 +62,10 @@ pub(super) unsafe fn set_cursor(h: HWND) -> LRESULT {
 
 /// Button rects for Luna's 3-row expanded media player (in window px).
 pub(super) fn buttons(w: i32, h: i32) -> Vec<(RECT, Btn)> {
+    let top_pad = if notch() { sc(NOTCH_EXTRA as i32) } else { 0 };
     let mut v = Vec::with_capacity(6);
     if crate::opt(Opt::IslandNoOpen) == 0 {
-        v.push((RECT { left: sc(10), top: sc(8), right: w - sc(10), bottom: sc(56) }, Btn::Source));
+        v.push((RECT { left: sc(10), top: top_pad + sc(8), right: w - sc(10), bottom: top_pad + sc(56) }, Btn::Source));
     }
     let seek_top = h - sc(62);
     v.push((RECT { left: sc(52), top: seek_top - sc(8), right: w - sc(52), bottom: seek_top + sc(10) }, Btn::Seek));

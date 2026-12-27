@@ -77,13 +77,14 @@ pub(crate) unsafe fn reload(hwnd: HWND) {
     }
 }
 
-/// Shows or hides the Luna status capsule for fullscreen transitions without destroying it.
-pub(crate) unsafe fn sync_visibility(hidden: bool) {
-    HIDDEN.store(hidden, Relaxed);
-    if hidden {
+/// Shows or hides the Luna status capsule for fullscreen or active app windows without hiding Dynamic Island.
+pub(crate) unsafe fn sync_visibility(fs: bool) {
+    let hide = fs || capsule::app_window_active(barmon::rect(), HIDDEN.load(Relaxed));
+    HIDDEN.store(hide, Relaxed);
+    if hide {
         fly::close_if_capsule();
     }
-    capsule::sync_visibility(active(), hidden);
+    capsule::sync_visibility(active(), hide);
 }
 
 /// Whether screen point `pt` (physical PMv2 coordinates) lies inside the visible Luna status capsule.
@@ -93,9 +94,17 @@ pub(crate) unsafe fn point_in_capsule(pt: POINT) -> bool {
 
 /// Refreshes the status capsule if Luna is active and any displayed state (time, layout, volume, net, monitor, DPI) changed.
 pub(crate) unsafe fn refresh() {
-    if active() && !HIDDEN.load(Relaxed) {
-        capsule::refresh();
+    if !active() { return; }
+    let hide = FULLSCREEN.load(Relaxed) || capsule::app_window_active(barmon::rect(), HIDDEN.load(Relaxed));
+    let was = HIDDEN.swap(hide, Relaxed);
+    if hide {
+        if !was {
+            fly::close_if_capsule();
+            capsule::sync_visibility(true, true);
+        }
+        return;
     }
+    if was { capsule::sync_visibility(true, false); } else { capsule::refresh(); }
 }
 
 /// Handles `WinRustLunaChanged` IPC commands sent by desktop widgets and Settings.
@@ -134,23 +143,23 @@ mod tests {
         assert_eq!(top_reserve_for(false, 96), 0);
         assert_eq!(dual_edge_work(MON_1080, true, legacy_own, top_reserve_for(false, 96)), legacy_own);
 
-        // On at 100% DPI: dock (58 + 14 = 72) at bottom, TOP_RESERVE (64) at top.
+        // On at 100% DPI: dock (58 + 14 = 72) at bottom, TOP_RESERVE = 0 at top so maximized apps reach y = 0.
         let luna_bottom = layout::dip_to_px(tokens::DOCK_H, 96) + layout::dip_to_px(tokens::DOCK_BOTTOM, 96);
         let luna_own = [0, 0, 1920, MON_1080[3] - luna_bottom];
         let top_96 = top_reserve_for(true, 96);
-        assert_eq!(top_96, 64);
-        assert_eq!(dual_edge_work(MON_1080, true, luna_own, top_96), [0, 64, 1920, 1008]);
+        assert_eq!(top_96, 0);
+        assert_eq!(dual_edge_work(MON_1080, true, luna_own, top_96), [0, 0, 1920, 1008]);
 
         // On at 125% DPI (120) and 150% DPI (144).
         let top_120 = top_reserve_for(true, 120);
-        assert_eq!(top_120, 80);
+        assert_eq!(top_120, 0);
         let bot_120 = layout::dip_to_px(tokens::DOCK_H, 120) + layout::dip_to_px(tokens::DOCK_BOTTOM, 120);
-        assert_eq!(dual_edge_work(MON_1080, true, [0, 0, 1920, 1080 - bot_120], top_120), [0, 80, 1920, 1080 - bot_120]);
+        assert_eq!(dual_edge_work(MON_1080, true, [0, 0, 1920, 1080 - bot_120], top_120), [0, 0, 1920, 1080 - bot_120]);
 
         let top_144 = top_reserve_for(true, 144);
-        assert_eq!(top_144, 96);
+        assert_eq!(top_144, 0);
         let bot_144 = layout::dip_to_px(tokens::DOCK_H, 144) + layout::dip_to_px(tokens::DOCK_BOTTOM, 144);
-        assert_eq!(dual_edge_work(MON_1080, true, [0, 0, 1920, 1080 - bot_144], top_144), [0, 96, 1920, 1080 - bot_144]);
+        assert_eq!(dual_edge_work(MON_1080, true, [0, 0, 1920, 1080 - bot_144], top_144), [0, 0, 1920, 1080 - bot_144]);
 
         // Toggle back off: top reservation is gone and exact legacy/full rcWork is restored.
         assert_eq!(dual_edge_work(MON_1080, true, legacy_own, top_reserve_for(false, 96)), legacy_own);

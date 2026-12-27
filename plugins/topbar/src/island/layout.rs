@@ -26,7 +26,7 @@ pub(super) fn on() -> bool {
     crate::opt(Opt::Island) != 0 || crate::luna::active()
 }
 pub(super) fn notch() -> bool {
-    crate::opt(Opt::IslandNotch) != 0
+    crate::opt(Opt::IslandNotch) != 0 || crate::luna::active()
 }
 /// What is left at rest: 0 the line, 1 nothing, 2 a pill with the clock.
 pub(super) fn rest_mode() -> u32 {
@@ -200,7 +200,7 @@ pub(super) fn spring(mut x: f32, mut v: f32, to: f32, dt: f32) -> (f32, f32) {
 
 /// The window's top-left y in screen px: under a bar at the top, else at the screen edge (a notch touches it).
 pub(super) unsafe fn top_y() -> i32 {
-    edge_y() + if crate::luna::active() { sc(winrust_common::luna::tokens::SYS_CAP_TOP) } else if notch() { 0 } else { sc(TOP_GAP as i32) }
+    edge_y() + if notch() { 0 } else { sc(TOP_GAP as i32) }
 }
 
 /// The y the island's zone starts at: the screen's top edge, or the lower edge of a bar that is there.

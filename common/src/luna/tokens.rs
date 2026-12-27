@@ -27,11 +27,11 @@ pub const ISLAND_H: i32 = 40;
 pub const ISLAND_MIN_W: i32 = 224;
 pub const ISLAND_MAX_W: i32 = 304;
 pub const SYS_CAP_H: i32 = 40;
-pub const SYS_CAP_TOP: i32 = 12;
+pub const SYS_CAP_TOP: i32 = 0;
 pub const SYS_CAP_RIGHT: i32 = 20;
 
 // Dual-edge work-area reserves and widget corner radius (DIP).
-pub const TOP_RESERVE: i32 = 64;
+pub const TOP_RESERVE: i32 = 0;
 pub const BOTTOM_RESERVE: i32 = 80;
 pub const WIDGET_RADIUS: i32 = 24;
 

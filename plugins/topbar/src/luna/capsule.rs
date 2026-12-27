@@ -250,3 +250,52 @@ pub(super) unsafe fn destroy() {
         s.buf.release(); s.buf = FrameBuf::EMPTY; s.drop_fonts();
     });
 }
+
+/// Pure foreground check: `Some(true)` hides the top-right capsule over an open app window,
+/// `Some(false)` shows it on desktop/minimized/other monitor, `None` preserves visibility for our own PID.
+pub(crate) fn should_hide_for_foreground(fg_class: &str, same_pid: bool, visible: bool, iconic: bool, on_monitor: bool) -> Option<bool> {
+    if fg_class.is_empty() || !visible || iconic { return Some(false); }
+    if same_pid { return None; }
+    let low = fg_class.to_ascii_lowercase();
+    let exempt = matches!(
+        low.as_str(),
+        "progman" | "workerw" | "shell_traywnd" | "shell_secondarytraywnd" | "topbar" | "topbar_luna_status" | "topbar_island" | "winrustfence"
+    ) || low.starts_with("rxluna");
+    if exempt { return Some(false); }
+    Some(on_monitor)
+}
+
+pub(super) unsafe fn app_window_active(mon: [i32; 4], was_hidden: bool) -> bool {
+    let fg = GetForegroundWindow();
+    if fg.is_null() { return false; }
+    let (visible, iconic) = (IsWindowVisible(fg) != 0, IsIconic(fg) != 0);
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(fg, &mut pid);
+    let mut cbuf = [0u16; 128];
+    let n = GetClassNameW(fg, cbuf.as_mut_ptr(), cbuf.len() as i32);
+    let cls = if n > 0 { String::from_utf16_lossy(&cbuf[..n as usize]) } else { String::new() };
+    let hm = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+    let mut mi: MONITORINFO = zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    let on_mon = !hm.is_null() && GetMonitorInfoW(hm, &mut mi) != 0
+        && [mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom] == mon;
+    should_hide_for_foreground(&cls, pid == std::process::id(), visible, iconic, on_mon).unwrap_or(was_hidden)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_hide_for_foreground;
+
+    #[test]
+    fn capsule_visibility_follows_foreground_window() {
+        assert_eq!(should_hide_for_foreground("", false, true, false, true), Some(false));
+        assert_eq!(should_hide_for_foreground("Chrome_WidgetWin_1", false, false, false, true), Some(false));
+        assert_eq!(should_hide_for_foreground("Chrome_WidgetWin_1", false, true, true, true), Some(false));
+        assert_eq!(should_hide_for_foreground("topbar_luna_status", true, true, false, true), None);
+        for cls in ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "topbar", "topbar_luna_status", "topbar_island", "WinRustFence", "RxLunaWidget"] {
+            assert_eq!(should_hide_for_foreground(cls, false, true, false, true), Some(false), "{cls}");
+        }
+        assert_eq!(should_hide_for_foreground("Chrome_WidgetWin_1", false, true, false, true), Some(true));
+        assert_eq!(should_hide_for_foreground("Chrome_WidgetWin_1", false, true, false, false), Some(false));
+    }
+}

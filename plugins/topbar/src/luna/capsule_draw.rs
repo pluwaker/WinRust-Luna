@@ -4,6 +4,7 @@ use super::hit::{self, CapsuleLayout, HOVER_ALPHA, Slot};
 use super::*;
 use windows_sys::Win32::Graphics::GdiPlus::{GdipDrawPath, GdipFillEllipse};
 
+const BOTTOM_RADIUS_DIP: i32 = 14;
 const RIM_ALPHA: u8 = 46; // ~18% white
 const G_WIFI: &str = "\u{E701}";
 const G_CABLE: &str = "\u{E839}";
@@ -37,30 +38,48 @@ unsafe fn round_pill_path(x: f32, y: f32, w: f32, h: f32) -> *mut GpPath {
     path
 }
 
+unsafe fn notch_path(x: f32, y: f32, w: f32, h: f32, r: f32, close: bool) -> *mut GpPath {
+    use windows_sys::Win32::Graphics::GdiPlus::GdipAddPathLine;
+    let r = r.min(w * 0.5).min(h).max(1.0);
+    let d = r * 2.0;
+    let mut path: *mut GpPath = null_mut();
+    GdipCreatePath(FillModeAlternate, &mut path);
+    GdipAddPathLine(path, x, y, x, y + h - r);
+    GdipAddPathArc(path, x, y + h - d, d, d, 180.0, -90.0);
+    GdipAddPathLine(path, x + r, y + h, x + w - r, y + h);
+    GdipAddPathArc(path, x + w - d, y + h - d, d, d, 90.0, -90.0);
+    GdipAddPathLine(path, x + w, y + h - r, x + w, y);
+    if close { GdipClosePathFigure(path); }
+    path
+}
+
 unsafe fn draw_chrome(dc: HDC, w: i32, h: i32, dpi: u32, hover_px: Option<[i32; 4]>, bat: Option<([i32; 4], i32, bool)>, badge_px: Option<(f32, f32, f32)>) {
     let rim_w = layout::dip_to_px(1, dpi).max(1) as f32;
     let half = rim_w * 0.5;
-    let (pw, ph) = ((w as f32 - rim_w).max(1.0), (h as f32 - rim_w).max(1.0));
+    let rad = layout::dip_to_px(BOTTOM_RADIUS_DIP, dpi) as f32;
+    let (pw, ph) = ((w as f32 - rim_w).max(1.0), (h as f32 - half).max(1.0));
     let mut g: *mut GpGraphics = null_mut();
     if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
         let br = CreateSolidBrush(tokens::colorref(tokens::MENU_BG));
         let (ob, op) = (SelectObject(dc, br), SelectObject(dc, GetStockObject(NULL_PEN)));
-        RoundRect(dc, 0, 0, w, h, h, h);
+        windows_sys::Win32::Graphics::Gdi::Rectangle(dc, 0, 0, w, h);
         SelectObject(dc, ob); SelectObject(dc, op); DeleteObject(br);
         return;
     }
     GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
     GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
-    let path = round_pill_path(half, half, pw, ph);
+    let fill = notch_path(half, 0.0, pw, ph, rad, true);
     let mut br: *mut GpSolidFill = null_mut();
     GdipCreateSolidFill(tokens::argb(tokens::MENU_BG, tokens::MENU_ALPHA), &mut br);
-    GdipFillPath(g, br as *mut GpBrush, path);
+    GdipFillPath(g, br as *mut GpBrush, fill);
     GdipDeleteBrush(br as *mut GpBrush);
+    GdipDeletePath(fill);
+    let rim = notch_path(half, 0.0, pw, ph, rad, false);
     let mut pen: *mut GpPen = null_mut();
     GdipCreatePen1(tokens::argb(0xFF_FFFF, RIM_ALPHA), rim_w, UnitPixel, &mut pen);
-    GdipDrawPath(g, pen, path);
+    GdipDrawPath(g, pen, rim);
     GdipDeletePen(pen);
-    GdipDeletePath(path);
+    GdipDeletePath(rim);
     if let Some([sl, _, sr, _]) = hover_px {
         let (ix, iy) = (layout::dip_to_px(2, dpi) as f32, layout::dip_to_px(4, dpi) as f32);
         let hw = (sr - sl) as f32 - 2.0 * ix;
