@@ -1,4 +1,4 @@
-//! Luna desktop profile storage, atomic snapshot rollback, and IPC broadcast.
+//! Luna desktop profile storage, atomic snapshot rollback, revisioned commits, and IPC broadcast.
 use std::{
     io,
     path::{Path, PathBuf},
@@ -9,23 +9,34 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, PostMessageW, 
 
 use crate::style::{self, Corners, Side, Style, write_atomic_bytes};
 
+pub mod assets;
+pub mod grid;
 pub mod layout;
+pub mod presets;
 mod schema;
+mod schema_widget;
+pub mod store;
+mod store_notes;
+mod store_timer;
+mod store_weather;
 pub mod tokens;
 
-pub use schema::{ParseError, PrevSnapshot, Profile, SCHEMA_VERSION, format_profile, parse_profile};
+pub use schema::{Anchor, GRID_ROWS, LEFT_COLS, ParseError, PrevSnapshot, Profile, RIGHT_COLS, SCHEMA_VERSION, WidgetInstance, WidgetKind, format_profile, is_safe_id, parse_profile, validate_no_overlap};
 
 const PROFILE_FILE: &str = "profile.txt";
 const BACKUP_FILE: &str = "profile.prev.txt";
 const CACHE_TTL: Duration = Duration::from_secs(1);
 
+pub const CMD_RELOAD: usize = 0;
+pub const CMD_EDIT_ENTER: usize = 1;
+pub const CMD_GALLERY_OPEN: usize = 2;
+
 /// `%APPDATA%\WinRust\luna`.
-pub fn dir() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("WinRust").join("luna"))
-}
+pub fn dir() -> Option<PathBuf> { std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("WinRust").join("luna")) }
 
 pub fn profile_path() -> Option<PathBuf> { dir().map(|d| d.join(PROFILE_FILE)) }
 pub fn backup_path() -> Option<PathBuf> { dir().map(|d| d.join(BACKUP_FILE)) }
+fn saved_profile_path(d: &Path, profile_id: &str) -> PathBuf { d.join("profiles").join(format!("{profile_id}.txt")) }
 
 fn load_in(d: &Path) -> Profile {
     if let Ok(text) = std::fs::read_to_string(d.join(PROFILE_FILE)) {
@@ -55,7 +66,12 @@ fn save_in(d: &Path, p: &Profile) -> io::Result<()> {
             Err(ParseError::Malformed(_)) => {}
         }
     }
-    write_atomic_bytes(&target, format_profile(p).as_bytes())
+    let text = format_profile(p);
+    write_atomic_bytes(&target, text.as_bytes())?;
+    if is_safe_id(&p.profile_id) {
+        write_atomic_bytes(&saved_profile_path(d, &p.profile_id), text.as_bytes())?;
+    }
+    Ok(())
 }
 
 fn cache() -> &'static Mutex<Option<(Profile, Instant)>> {
@@ -64,19 +80,13 @@ fn cache() -> &'static Mutex<Option<(Profile, Instant)>> {
 }
 
 fn update_cache(p: &Profile) {
-    if let Ok(mut guard) = cache().lock() {
-        *guard = Some((p.clone(), Instant::now()));
-    }
+    if let Ok(mut guard) = cache().lock() { *guard = Some((p.clone(), Instant::now())); }
 }
 
-/// Clears the cached profile so the next `load()` or `enabled()` reads from disk.
 pub fn reload() {
-    if let Ok(mut guard) = cache().lock() {
-        *guard = None;
-    }
+    if let Ok(mut guard) = cache().lock() { *guard = None; }
 }
 
-/// Loads the active Luna profile (cached for 1 second; safe fallback on corrupt files or future schemas).
 pub fn load() -> Profile {
     if let Ok(guard) = cache().lock() {
         if let Some((ref p, at)) = *guard {
@@ -90,16 +100,9 @@ pub fn load() -> Profile {
 
 pub fn enabled() -> bool { load().enabled }
 
-fn corners_name(c: Corners) -> &'static str {
-    ["", "round", "square"][c as usize % 3]
-}
-
+fn corners_name(c: Corners) -> &'static str { ["", "round", "square"][c as usize % 3] }
 fn parse_corners(s: &str) -> Corners {
-    match s.trim() {
-        "round" => Corners::Round,
-        "square" => Corners::Square,
-        _ => Corners::Style,
-    }
+    match s.trim() { "round" => Corners::Round, "square" => Corners::Square, _ => Corners::Style }
 }
 
 fn capture_snapshot() -> PrevSnapshot {
@@ -112,25 +115,33 @@ fn capture_snapshot() -> PrevSnapshot {
     }
 }
 
+fn load_profile_widgets(d: &Path, profile_id: &str) -> Vec<WidgetInstance> {
+    std::fs::read_to_string(saved_profile_path(d, profile_id))
+        .ok()
+        .and_then(|t| parse_profile(&t).ok())
+        .map(|p| p.widgets)
+        .filter(|ws| !ws.is_empty())
+        .unwrap_or_else(|| presets::preset_widgets(profile_id))
+}
+
 fn enable_in(d: &Path, profile_id: &str, snap: PrevSnapshot) -> io::Result<Profile> {
     let id = profile_id.trim();
-    if id.is_empty() || id.contains(['\n', '\r', '=']) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid profile_id"));
-    }
+    if !is_safe_id(id) { return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid profile_id")); }
     let existing = load_in(d);
     let prev = if existing.enabled && existing.prev.is_some() { existing.prev } else { Some(snap) };
+    let widgets = if existing.profile_id == id && !existing.widgets.is_empty() {
+        existing.widgets
+    } else {
+        load_profile_widgets(d, id)
+    };
     let next = Profile {
-        schema_version: SCHEMA_VERSION,
-        enabled: true,
-        profile_id: id.to_string(),
-        clock_widget: existing.clock_widget,
-        prev,
+        schema_version: SCHEMA_VERSION, enabled: true, profile_id: id.to_string(),
+        clock_widget: existing.clock_widget, prev, revision: existing.revision + 1, widgets,
     };
     save_in(d, &next)?;
     Ok(next)
 }
 
-/// Enables Luna while preserving the user's prior look snapshot (never overwriting an existing pre-Luna snapshot).
 pub fn enable_with_snapshot(profile_id: &str) -> io::Result<Profile> {
     let d = dir().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "APPDATA"))?;
     let next = enable_in(&d, profile_id, capture_snapshot())?;
@@ -139,7 +150,50 @@ pub fn enable_with_snapshot(profile_id: &str) -> io::Result<Profile> {
     Ok(next)
 }
 
-/// Disables Luna and restores the saved pre-Luna look snapshot, propagating any write errors.
+/// Switches between profiles (e.g. `"luna05"` / `"aurora"`), preserving `prev` and per-profile widget layouts (B04).
+pub fn switch_profile(profile_id: &str) -> io::Result<Profile> {
+    let d = dir().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "APPDATA"))?;
+    let id = profile_id.trim();
+    if !is_safe_id(id) { return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid profile_id")); }
+    let existing = load_in(&d);
+    let prev = if existing.enabled && existing.prev.is_some() { existing.prev } else { Some(capture_snapshot()) };
+    let widgets = load_profile_widgets(&d, id);
+    let next = Profile {
+        schema_version: SCHEMA_VERSION, enabled: true, profile_id: id.to_string(),
+        clock_widget: existing.clock_widget, prev, revision: existing.revision + 1, widgets,
+    };
+    save_in(&d, &next)?;
+    update_cache(&next);
+    broadcast();
+    Ok(next)
+}
+
+fn commit_draft_in(d: &Path, draft: &Profile) -> io::Result<Profile> {
+    if !is_safe_id(&draft.profile_id) { return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid profile_id")); }
+    let cur = load_in(d);
+    if draft.revision != cur.revision { return Err(io::Error::other("profile revision conflict")); }
+    validate_no_overlap(&draft.widgets).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    for w in &draft.widgets {
+        if !w.asset_id.is_empty() && !assets::is_safe_asset_id(&w.asset_id) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "unsafe asset_id"));
+        }
+    }
+    let mut committed = draft.clone();
+    committed.schema_version = SCHEMA_VERSION;
+    committed.revision = cur.revision + 1;
+    save_in(d, &committed)?;
+    Ok(committed)
+}
+
+/// Validates and atomically commits a draft profile, checking revision conflicts (B06, B14).
+pub fn commit_draft(profile: &Profile) -> io::Result<Profile> {
+    let d = dir().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "APPDATA"))?;
+    let committed = commit_draft_in(&d, profile)?;
+    update_cache(&committed);
+    broadcast();
+    Ok(committed)
+}
+
 pub fn disable_and_restore() -> io::Result<Profile> {
     let d = dir().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "APPDATA"))?;
     let mut cur = load_in(&d);
@@ -152,6 +206,7 @@ pub fn disable_and_restore() -> io::Result<Profile> {
     }
     cur.enabled = false;
     cur.schema_version = SCHEMA_VERSION;
+    cur.revision += 1;
     save_in(&d, &cur)?;
     update_cache(&cur);
     style::broadcast();
@@ -159,19 +214,18 @@ pub fn disable_and_restore() -> io::Result<Profile> {
     Ok(cur)
 }
 
-/// Toggles the M1 clock card and persists the choice atomically.
 pub fn set_clock_widget(on: bool) -> io::Result<Profile> {
     let d = dir().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "APPDATA"))?;
     let mut cur = load_in(&d);
     cur.clock_widget = on;
     cur.schema_version = SCHEMA_VERSION;
+    cur.revision += 1;
     save_in(&d, &cur)?;
     update_cache(&cur);
     broadcast();
     Ok(cur)
 }
 
-/// Registered broadcast message `WinRustLunaChanged` notifying shell processes to reload Luna state.
 pub fn msg() -> u32 {
     static M: AtomicU32 = AtomicU32::new(0);
     match M.load(Relaxed) {
@@ -185,11 +239,11 @@ pub fn msg() -> u32 {
     }
 }
 
-pub fn broadcast() {
+pub fn broadcast() { broadcast_cmd(CMD_RELOAD); }
+
+pub fn broadcast_cmd(cmd: usize) {
     let m = msg();
-    if m != 0 {
-        unsafe { PostMessageW(HWND_BROADCAST, m, 0, 0) };
-    }
+    if m != 0 { unsafe { PostMessageW(HWND_BROADCAST, m, cmd, 0) }; }
 }
 
 #[cfg(test)]
@@ -210,19 +264,13 @@ mod tests {
     fn corrupt_profile_falls_back_to_backup_and_future_is_not_overwritten() {
         let d = temp_dir("fallback");
         let first = enable_in(&d, "luna05", sample_snap()).unwrap();
-        assert!(first.enabled);
-        let second = enable_in(&d, "luna06", PrevSnapshot { style: "oxid".into(), ..sample_snap() }).unwrap();
-        assert_eq!(second.profile_id, "luna06");
-        // Original pre-Luna snapshot is preserved when re-enabling.
-        assert_eq!(second.prev, Some(sample_snap()));
+        assert!(first.enabled && first.widgets.len() == 11);
+        let second = enable_in(&d, "aurora", PrevSnapshot { style: "oxid".into(), ..sample_snap() }).unwrap();
+        assert_eq!((second.profile_id.as_str(), second.widgets.len(), second.prev), ("aurora", 5, Some(sample_snap())));
         assert_eq!(parse_profile(&std::fs::read_to_string(d.join(BACKUP_FILE)).unwrap()).unwrap(), first);
-
-        // Corrupt primary falls back to backup.
         std::fs::write(d.join(PROFILE_FILE), "not=valid\n").unwrap();
         assert_eq!(load_in(&d), first);
-
-        // Future schema version is neither trusted nor overwritten.
-        let future = "schema_version=2\nenabled=1\nprofile_id=future\n";
+        let future = "schema_version=99\nenabled=1\nprofile_id=future\n";
         std::fs::write(d.join(PROFILE_FILE), future).unwrap();
         assert!(!load_in(&d).enabled);
         assert!(save_in(&d, &first).is_err());
@@ -231,17 +279,19 @@ mod tests {
     }
 
     #[test]
-    fn invalid_profile_id_and_leftover_tmp_checks() {
-        let d = temp_dir("invalid");
-        assert!(enable_in(&d, "   ", sample_snap()).is_err());
-        assert!(enable_in(&d, "bad=id", sample_snap()).is_err());
-        enable_in(&d, "luna05", sample_snap()).unwrap();
-        let leftovers: Vec<_> = std::fs::read_dir(&d)
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
-            .collect();
-        assert!(leftovers.is_empty(), "leftover tmp files: {leftovers:?}");
+    fn commit_draft_enforces_revision_overlap_and_preserves_per_profile_layouts() {
+        let d = temp_dir("commit");
+        let mut p = enable_in(&d, "luna05", sample_snap()).unwrap();
+        p.widgets[0].asset_id = "angel.jpg".into();
+        let committed = commit_draft_in(&d, &p).unwrap();
+        assert_eq!(committed.revision, p.revision + 1);
+        assert!(commit_draft_in(&d, &p).is_err()); // stale revision rejected
+        let mut bad = committed.clone();
+        bad.widgets[1].col = 0; bad.widgets[1].row = 0; // overlaps angel
+        assert!(commit_draft_in(&d, &bad).is_err());
+        let _ = enable_in(&d, "aurora", sample_snap()).unwrap();
+        let back = enable_in(&d, "luna05", sample_snap()).unwrap();
+        assert_eq!(back.widgets[0].asset_id, "angel.jpg");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

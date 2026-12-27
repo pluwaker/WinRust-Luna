@@ -54,7 +54,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
             winrust_common::shortcuts::reload();
             return 0;
         }
-        if desk() && m != WM_NULL && m == winrust_common::luna::msg() { winrust_common::luna::reload(); luna::sync(h); return 0; }
+        if desk() && m != WM_NULL && m == winrust_common::luna::msg() { luna::on_ipc(h, wp); return 0; }
         match m {
             WM_CREATE => on_create(h),
             WM_DPICHANGED => {

@@ -195,7 +195,9 @@ pub(super) unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
         }
         Op::StartList | Op::StartGroups => startmenu_rows::toggle(op, _hwnd),
         Op::LunaToggle => luna::toggle(),
-        Op::LunaClock => luna::toggle_clock(),
+        Op::LunaPreset => luna::switch_preset(),
+        Op::LunaEdit => luna::open_edit(),
+        Op::LunaGallery => luna::open_gallery(),
         _ => {}
     }
 }

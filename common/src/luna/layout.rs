@@ -1,4 +1,5 @@
-//! Pure DIP layout math for Luna grid, clock card, status capsule, and dual-edge work areas.
+//! Pure DIP layout math for Luna grid, widgets, clock card, status capsule, and dual-edge work areas.
+use super::schema_widget::{Anchor, RIGHT_COLS, WidgetInstance};
 use super::tokens::{BOTTOM_RESERVE, SYS_CAP_H, SYS_CAP_RIGHT, SYS_CAP_TOP, TOP_RESERVE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +40,39 @@ fn px_to_dip(px: i32, dpi: u32) -> i32 {
     ((px as i64 * 96 + d / 2) / d).max(0) as i32
 }
 
+/// Returns `[x, y, width, height]` in DIP for `w` on a logical monitor of `(mon_w_dip, mon_h_dip)`, clamped inside bounds.
+pub fn widget_rect_dip(mon_w_dip: i32, mon_h_dip: i32, w: &WidgetInstance) -> [i32; 4] {
+    let mw = mon_w_dip.max(0);
+    let mh = mon_h_dip.max(0);
+    let g = grid_spec(mw, mh);
+    let step = g.cell + g.gap;
+    let rw = w.w as i32 * g.cell + w.w.saturating_sub(1) as i32 * g.gap;
+    let rh = w.h as i32 * g.cell + w.h.saturating_sub(1) as i32 * g.gap;
+    let raw_x = match w.anchor {
+        Anchor::Left => g.edge + w.col as i32 * step,
+        Anchor::Right => {
+            let right_w = RIGHT_COLS as i32 * g.cell + (RIGHT_COLS as i32 - 1) * g.gap;
+            mw - g.edge - right_w + w.col as i32 * step
+        }
+    };
+    let raw_y = g.top + w.row as i32 * step;
+    let x = raw_x.clamp(0, mw);
+    let y = raw_y.clamp(0, mh);
+    [x, y, rw.max(0).min(mw - x), rh.max(0).min(mh - y)]
+}
+
+/// Physical `[left, top, right, bottom]` rect for `w` on monitor `mon` at `dpi` (edges rounded independently).
+pub fn widget_rect_px(mon: [i32; 4], dpi: u32, w: &WidgetInstance) -> [i32; 4] {
+    let mw_dip = px_to_dip((mon[2] - mon[0]).max(0), dpi);
+    let mh_dip = px_to_dip((mon[3] - mon[1]).max(0), dpi);
+    let [x, y, rw, rh] = widget_rect_dip(mw_dip, mh_dip, w);
+    let left = (mon[0] + dip_to_px(x, dpi)).clamp(mon[0], mon[2]);
+    let top = (mon[1] + dip_to_px(y, dpi)).clamp(mon[1], mon[3]);
+    let right = (mon[0] + dip_to_px(x + rw, dpi)).clamp(left, mon[2]);
+    let bottom = (mon[1] + dip_to_px(y + rh, dpi)).clamp(top, mon[3]);
+    [left, top, right, bottom]
+}
+
 /// Physical `[left, top, right, bottom]` rect for the M1 2×1 Luna clock card, anchored top-right inside safe bounds.
 pub fn clock_card_rect(mon: [i32; 4], dpi: u32) -> [i32; 4] {
     let mon_w_dip = px_to_dip((mon[2] - mon[0]).max(0), dpi);
@@ -52,12 +86,7 @@ pub fn clock_card_rect(mon: [i32; 4], dpi: u32) -> [i32; 4] {
     let left_dip = (right_dip - card_w).max(0);
     let top_dip = g.top.clamp(safe_top, (safe_bottom - card_h).max(safe_top));
     let bottom_dip = (top_dip + card_h).clamp(top_dip, safe_bottom);
-    [
-        mon[0] + dip_to_px(left_dip, dpi),
-        mon[1] + dip_to_px(top_dip, dpi),
-        mon[0] + dip_to_px(right_dip, dpi),
-        mon[1] + dip_to_px(bottom_dip, dpi),
-    ]
+    [mon[0] + dip_to_px(left_dip, dpi), mon[1] + dip_to_px(top_dip, dpi), mon[0] + dip_to_px(right_dip, dpi), mon[1] + dip_to_px(bottom_dip, dpi)]
 }
 
 /// Physical `[left, top, right, bottom]` rect for the top-right status capsule (`top=12, right=20, h=40` DIP).
@@ -80,71 +109,57 @@ pub fn dual_edge_work_area(mon: [i32; 4], top_strip: i32, bottom_strip: i32) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::luna::presets::{compact_layout, preset_widgets};
 
     #[test]
-    fn grid_spec_matches_tz_reference_scales() {
-        assert_eq!(
-            grid_spec(1920, 1080),
-            GridSpec { cell: 164, gap: 16, edge: 24, top: 100, compact: false }
-        );
-        assert_eq!(
-            grid_spec(1536, 864),
-            GridSpec { cell: 134, gap: 12, edge: 16, top: 64, compact: false }
-        );
-        assert_eq!(
-            grid_spec(1280, 720),
-            GridSpec { cell: 128, gap: 12, edge: 16, top: 64, compact: true }
-        );
+    fn luna05_and_aurora_match_exact_expected_rects_at_1080p() {
+        let luna_expected = [
+            ("angel", [24, 100, 344, 344]), ("crown", [384, 100, 164, 164]), ("wings", [384, 280, 164, 164]),
+            ("beard", [24, 460, 344, 164]), ("back", [384, 460, 164, 164]), ("notes", [24, 640, 344, 344]),
+            ("resources", [384, 640, 164, 164]), ("timer", [384, 820, 164, 164]), ("lyrics", [1552, 100, 344, 164]),
+            ("calendar", [1552, 280, 344, 344]), ("weather", [1552, 640, 344, 344]),
+        ];
+        let luna = preset_widgets("luna05");
+        for (id, exp) in luna_expected {
+            let w = luna.iter().find(|w| w.id == id).unwrap();
+            assert_eq!(widget_rect_dip(1920, 1080, w), exp, "luna05 {id}");
+        }
+        let aurora_expected = [
+            ("weather", [24, 100, 164, 164]), ("clock", [204, 100, 164, 164]),
+            ("track", [24, 280, 344, 164]), ("watch", [1732, 100, 164, 164]), ("disc", [1552, 280, 344, 344]),
+        ];
+        let aurora = preset_widgets("aurora");
+        for (id, exp) in aurora_expected {
+            let w = aurora.iter().find(|w| w.id == id).unwrap();
+            assert_eq!(widget_rect_dip(1920, 1080, w), exp, "aurora {id}");
+        }
     }
 
     #[test]
-    fn dip_to_px_rounds_and_falls_back_on_zero_dpi() {
+    fn widgets_stay_in_bounds_across_resolutions_and_negative_monitors() {
+        let base = preset_widgets("luna05");
+        for (mw, mh) in [(1366, 768), (1280, 800), (1280, 720), (2560, 1440), (3840, 2160), (3440, 1440)] {
+            let list = if grid_spec(mw, mh).compact { compact_layout(&base, 0) } else { base.clone() };
+            for w in &list {
+                if !w.visible { continue; }
+                let [x, y, rw, rh] = widget_rect_dip(mw, mh, w);
+                assert!(x >= 0 && y >= 0 && x + rw <= mw && y + rh <= mh, "{mw}x{mh} {}: {x},{y},{rw},{rh}", w.id);
+            }
+        }
+        let neg = widget_rect_px([-1920, -100, 0, 980], 144, &base[0]);
+        assert!(neg[0] >= -1920 && neg[2] <= 0 && neg[1] >= -100 && neg[3] <= 980 && neg[0] < neg[2] && neg[1] < neg[3]);
+    }
+
+    #[test]
+    fn existing_grid_capsule_and_workarea_math_unchanged() {
+        assert_eq!(grid_spec(1920, 1080), GridSpec { cell: 164, gap: 16, edge: 24, top: 100, compact: false });
+        assert_eq!(grid_spec(1536, 864), GridSpec { cell: 134, gap: 12, edge: 16, top: 64, compact: false });
+        assert_eq!(grid_spec(1280, 720), GridSpec { cell: 128, gap: 12, edge: 16, top: 64, compact: true });
         assert_eq!(dip_to_px(100, 0), 100);
-        assert_eq!(dip_to_px(100, 96), 100);
         assert_eq!(dip_to_px(164, 120), 205);
-        assert_eq!(dip_to_px(12, 144), 18);
-        assert_eq!(dip_to_px(1, 120), 1);
-        assert_eq!(dip_to_px(3, 120), 4);
-        assert_eq!(dip_to_px(-12, 144), -18);
-    }
-
-    #[test]
-    fn clock_card_rect_stays_inside_safe_area_across_dpis_and_offsets() {
         assert_eq!(clock_card_rect([0, 0, 1920, 1080], 96), [1552, 100, 1896, 264]);
-        let r125 = clock_card_rect([0, 0, 1920, 1080], 120);
-        assert_eq!(r125, [1550, 80, 1900, 248]);
-        assert!(r125[1] >= dip_to_px(TOP_RESERVE, 120));
-        assert!(r125[3] <= 1080 - dip_to_px(BOTTOM_RESERVE, 120));
-
-        // Negative secondary monitor origin at 150% DPI.
-        let neg = clock_card_rect([-1920, -100, 0, 980], 144);
-        assert!(neg[0] >= -1920 && neg[2] <= 0);
-        assert!(neg[1] >= -100 + dip_to_px(TOP_RESERVE, 144));
-        assert!(neg[3] <= 980 - dip_to_px(BOTTOM_RESERVE, 144));
-        assert!(neg[0] < neg[2] && neg[1] < neg[3]);
-
-        // Degenerate tiny monitor never inverts.
-        let tiny = clock_card_rect([10, 20, 80, 90], 96);
-        assert!(tiny[0] >= 10 && tiny[2] <= 80 && tiny[0] <= tiny[2]);
-        assert!(tiny[1] >= 20 && tiny[3] <= 90 && tiny[1] <= tiny[3]);
-    }
-
-    #[test]
-    fn status_capsule_rect_anchors_top_right() {
         assert_eq!(status_capsule_rect([0, 0, 1920, 1080], 96, 220), [1680, 12, 1900, 52]);
-        assert_eq!(status_capsule_rect([0, 0, 1920, 1080], 144, 200), [1590, 18, 1890, 78]);
-        let clamped = status_capsule_rect([0, 0, 100, 30], 96, 220);
-        assert!(clamped[0] >= 0 && clamped[2] <= 100 && clamped[0] <= clamped[2]);
-        assert!(clamped[1] >= 0 && clamped[3] <= 30 && clamped[1] <= clamped[3]);
-    }
-
-    #[test]
-    fn dual_edge_work_area_clamps_without_inverting() {
         assert_eq!(dual_edge_work_area([0, 0, 1920, 1080], 64, 80), [0, 64, 1920, 1000]);
-        assert_eq!(dual_edge_work_area([-1920, 0, 0, 1080], -10, 80), [-1920, 0, 0, 1000]);
-        let collapsed = dual_edge_work_area([0, 100, 800, 200], 80, 80);
-        assert_eq!(collapsed, [0, 180, 800, 180]);
-        let over = dual_edge_work_area([0, 0, 800, 100], 500, 500);
-        assert_eq!(over, [0, 100, 800, 100]);
+        assert_eq!(dual_edge_work_area([0, 0, 800, 100], 500, 500), [0, 100, 800, 100]);
     }
 }

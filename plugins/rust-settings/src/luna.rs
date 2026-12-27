@@ -1,9 +1,10 @@
-//! Desktop profile (Luna M2) controls on Personalization.
+//! Desktop profile (Luna M3) controls on Personalization.
 
 use super::*;
 use winrust_common::luna as ln;
 
-const PROFILE_ID: &str = "luna05";
+const PRESET_LUNA05: &str = "luna05";
+const PRESET_AURORA: &str = "aurora";
 
 fn heading() -> &'static str {
     t!("Профили рабочего стола", "Desktop profiles", ar: "ملفات تعريف سطح المكتب", ja: "デスクトップ プロファイル", pt: "Perfis da área de trabalho", zh: "桌面配置文件", es: "Perfiles de escritorio", de: "Desktop-Profile", fr: "Profils de bureau", tr: "Masaüstü profilleri", tw: "桌面設定檔", ko: "바탕 화면 프로필", uk: "Профілі робочого стола", pl: "Profile pulpitu")
@@ -13,16 +14,56 @@ fn luna_on() -> Option<bool> {
     Some(ln::enabled())
 }
 
-fn clock_on() -> Option<bool> {
-    ln::enabled().then(|| ln::load().clock_widget)
-}
-
 fn desktop_host_active() -> bool {
     unsafe { !FindWindowW(wide("Progman").as_ptr(), wide("rs-desktop").as_ptr()).is_null() }
 }
 
 fn native_desktop_enabled() -> bool {
     sys::dword(HKEY_CURRENT_USER, r"Software\rs-shell", "NativeDesktop") == Some(1)
+}
+
+/// Display label for a built-in Luna preset id.
+pub(crate) fn preset_label(id: &str) -> &'static str {
+    match id.trim() {
+        PRESET_AURORA => t!("Сияние", "Aurora", ar: "أورورا", ja: "オーロラ", pt: "Aurora", zh: "极光", es: "Aurora", de: "Aurora", fr: "Aurore", tr: "Aurora", tw: "極光", ko: "오로라", uk: "Сяйво", pl: "Zorza"),
+        _ => t!("Луна 05", "Luna 05", ar: "لونا 05", ja: "Luna 05", pt: "Luna 05", zh: "Luna 05", es: "Luna 05", de: "Luna 05", fr: "Luna 05", tr: "Luna 05", tw: "Luna 05", ko: "Luna 05", uk: "Луна 05", pl: "Luna 05"),
+    }
+}
+
+/// Alternates between the two built-in presets (`luna05` and `aurora`).
+pub(crate) fn next_preset_id(current: &str) -> &'static str {
+    if current.trim() == PRESET_AURORA { PRESET_LUNA05 } else { PRESET_AURORA }
+}
+
+fn preset_value() -> String {
+    preset_label(&ln::load().profile_id).into()
+}
+
+fn preset_hint() -> &'static str {
+    t!("Нажмите, чтобы переключить «Луна 05» (11 виджетов) и «Сияние» (5 виджетов)", "Click to switch between Luna 05 (11 widgets) and Aurora (5 widgets)", ar: "انقر للتبديل بين Luna 05 (11 أداة) وAurora (5 أدوات)", ja: "クリックして Luna 05（11個）とオーロラ（5個）を切り替え", pt: "Clique para alternar entre Luna 05 (11 widgets) e Aurora (5 widgets)", zh: "点击在 Luna 05（11 个小组件）与极光（5 个小组件）间切换", es: "Haz clic para cambiar entre Luna 05 (11 widgets) y Aurora (5 widgets)", de: "Klicken, um zwischen Luna 05 (11 Widgets) und Aurora (5 Widgets) zu wechseln", fr: "Cliquez pour basculer entre Luna 05 (11 widgets) et Aurore (5 widgets)", tr: "Luna 05 (11 araç) ve Aurora (5 araç) arasında geçiş yapmak için tıklayın", tw: "按一下可在 Luna 05（11 個小工具）與極光（5 個小工具）間切換", ko: "클릭하여 Luna 05(위젯 11개)와 오로라(위젯 5개) 전환", uk: "Натисніть, щоб перемкнути «Луна 05» (11 віджетів) та «Сяйво» (5 віджетів)", pl: "Kliknij, aby przełączyć między Luna 05 (11 widżetów) a Zorza (5 widżetów)")
+}
+
+/// Summary of visible and hidden widgets in the active profile.
+pub(crate) fn widgets_summary(widgets: &[ln::WidgetInstance]) -> String {
+    let visible = widgets.iter().filter(|w| w.visible).count();
+    let hidden = widgets.len().saturating_sub(visible);
+    tf!(
+        "{} видимых, {} скрыто",
+        "{} visible, {} hidden",
+        ar: "{} مرئية، {} مخفية",
+        ja: "表示 {}、非表示 {}",
+        pt: "{} visíveis, {} ocultos",
+        zh: "{} 个显示，{} 个隐藏",
+        es: "{} visibles, {} ocultos",
+        de: "{} sichtbar, {} ausgeblendet",
+        fr: "{} visibles, {} masqués",
+        tr: "{} görünür, {} gizli",
+        tw: "{} 個顯示，{} 個隱藏",
+        ko: "표시 {}, 숨김 {}",
+        uk: "{} видимих, {} приховано",
+        pl: "{} widocznych, {} ukrytych",
+        visible, hidden
+    )
 }
 
 fn side_label(side: &str) -> &'static str {
@@ -76,18 +117,7 @@ pub(crate) fn status_text(host_active: bool, native_desktop: bool) -> &'static s
     }
 }
 
-fn clock_hint(enabled: bool) -> &'static str {
-    if enabled {
-        t!("Компактная карточка часов на рабочем столе rs-desktop", "Compact clock card on the rs-desktop host", ar: "بطاقة ساعة مدمجة على سطح المكتب rs-desktop", ja: "rs-desktop 上のコンパクトな時計カード", pt: "Cartão de relógio compacto no rs-desktop", zh: "在 rs-desktop 桌面上显示紧凑时钟卡片", es: "Tarjeta de reloj compacta en rs-desktop", de: "Kompakte Uhrkarte auf rs-desktop", fr: "Carte horloge compacte sur rs-desktop", tr: "rs-desktop üzerinde kompakt saat kartı", tw: "在 rs-desktop 桌面上顯示精簡時鐘卡片", ko: "rs-desktop의 컴팩트 시계 카드", uk: "Компактна картка годинника на rs-desktop", pl: "Kompaktowa karta zegara na pulpicie rs-desktop")
-    } else {
-        t!("Включите профиль Luna, чтобы настроить карточку часов", "Enable the Luna profile to toggle the clock card", ar: "فعّل ملف Luna للتحكم ببطاقة الساعة", ja: "時計カードを切り替えるには Luna プロファイルを有効にしてください", pt: "Ative o perfil Luna para alternar o cartão de relógio", zh: "请先启用 Luna 配置文件以切换时钟卡片", es: "Activa el perfil Luna para cambiar la tarjeta de reloj", de: "Luna-Profil aktivieren, um die Uhrkarte umzuschalten", fr: "Activez le profil Luna pour régler la carte horloge", tr: "Saat kartını değiştirmek için Luna profilini etkinleştirin", tw: "請先啟用 Luna 設定檔以切換時鐘卡片", ko: "시계 카드를 전환하려면 Luna 프로필을 활성화하세요", uk: "Увімкніть профіль Luna, щоб налаштувати картку годинника", pl: "Włącz profil Luna, aby przełączyć kartę zegara")
-    }
-}
-
-pub(crate) fn rows() -> Vec<Row> {
-    let profile = ln::load();
-    let on = profile.enabled;
-    let status = status_text(desktop_host_active(), native_desktop_enabled());
+fn build_rows(profile: &ln::Profile, status: &'static str) -> Vec<Row> {
     let mut out = vec![
         Row::Header(heading().into()),
         Row::Switch(
@@ -95,20 +125,38 @@ pub(crate) fn rows() -> Vec<Row> {
             luna_on,
             Op::LunaToggle,
         ),
-        Row::Hint(
-            Box::new(Row::Switch(
-                t!("Карточка часов на рабочем столе", "Desktop clock card", ar: "بطاقة الساعة على سطح المكتب", ja: "デスクトップ時計カード", pt: "Cartão de relógio na área de trabalho", zh: "桌面时钟卡片", es: "Tarjeta de reloj en el escritorio", de: "Desktop-Uhrkarte", fr: "Carte horloge du bureau", tr: "Masaüstü saat kartı", tw: "桌面時鐘卡片", ko: "바탕 화면 시계 카드", uk: "Картка годинника на робочому столі", pl: "Karta zegara na pulpicie").into(),
-                clock_on,
-                Op::LunaClock,
-            )),
-            clock_hint(on).into(),
-        ),
-        Row::Info(
-            t!("Состояние рабочего стола", "Desktop status", ar: "حالة سطح المكتب", ja: "デスクトップの状態", pt: "Status da área de trabalho", zh: "桌面状态", es: "Estado del escritorio", de: "Desktop-Status", fr: "État du bureau", tr: "Masaüstü durumu", tw: "桌面狀態", ko: "바탕 화면 상태", uk: "Стан робочого стола", pl: "Stan pulpitu").into(),
-            status.into(),
-        ),
     ];
-    if on {
+    if profile.enabled {
+        out.extend([
+            Row::Hint(
+                Box::new(Row::Cycle(
+                    t!("Пресет Luna", "Luna preset", ar: "إعداد Luna المسبق", ja: "Luna プリセット", pt: "Predefinição Luna", zh: "Luna 预设", es: "Preajuste de Luna", de: "Luna-Voreinstellung", fr: "Préréglage Luna", tr: "Luna ön ayarı", tw: "Luna 預設集", ko: "Luna 프리셋", uk: "Пресет Luna", pl: "Preset Luna").into(),
+                    preset_value,
+                    Op::LunaPreset,
+                )),
+                preset_hint().into(),
+            ),
+            Row::Cycle(
+                t!("Изменить виджеты на рабочем столе", "Edit widgets on desktop", ar: "تعديل الأدوات على سطح المكتب", ja: "デスクトップ上のウィジェットを編集", pt: "Editar widgets na área de trabalho", zh: "编辑桌面小组件", es: "Editar widgets en el escritorio", de: "Widgets auf dem Desktop bearbeiten", fr: "Modifier les widgets sur le bureau", tr: "Masaüstündeki araçları düzenle", tw: "編輯桌面上的小工具", ko: "바탕 화면 위젯 편집", uk: "Змінити віджети на робочому столі", pl: "Edytuj widżety na pulpicie").into(),
+                String::new,
+                Op::LunaEdit,
+            ),
+            Row::Cycle(
+                t!("Галерея виджетов", "Widget gallery", ar: "معرض الأدوات", ja: "ウィジェット ギャラリー", pt: "Galeria de widgets", zh: "小组件库", es: "Galería de widgets", de: "Widget-Galerie", fr: "Galerie de widgets", tr: "Araç galerisi", tw: "小工具圖庫", ko: "위젯 갤러리", uk: "Галерея віджетів", pl: "Galeria widżetów").into(),
+                String::new,
+                Op::LunaGallery,
+            ),
+            Row::Info(
+                t!("Виджеты", "Widgets", ar: "الأدوات", ja: "ウィジェット", pt: "Widgets", zh: "小组件", es: "Widgets", de: "Widgets", fr: "Widgets", tr: "Araçlar", tw: "小工具", ko: "위젯", uk: "Віджети", pl: "Widżety").into(),
+                widgets_summary(&profile.widgets),
+            ),
+        ]);
+    }
+    out.push(Row::Info(
+        t!("Состояние рабочего стола", "Desktop status", ar: "حالة سطح المكتب", ja: "デスクトップの状態", pt: "Status da área de trabalho", zh: "桌面状态", es: "Estado del escritorio", de: "Desktop-Status", fr: "État du bureau", tr: "Masaüstü durumu", tw: "桌面狀態", ko: "바탕 화면 상태", uk: "Стан робочого стола", pl: "Stan pulpitu").into(),
+        status.into(),
+    ));
+    if profile.enabled {
         out.push(Row::Info(
             t!("Раскладка панелей", "Bar layout", ar: "تخطيط الأشرطة", ja: "バーの配置", pt: "Layout das barras", zh: "栏布局", es: "Diseño de barras", de: "Leistenlayout", fr: "Disposition des barres", tr: "Çubuk düzeni", tw: "工具列版面", ko: "표시줄 레이아웃", uk: "Розташування панелей", pl: "Układ pasków").into(),
             t!("Док и капсула сверху; доп. мониторы со своими индикаторами", "Dock + top-right capsule; secondary monitors keep theirs", ar: "الشريط والكبسولة بالأعلى؛ الشاشات الثانوية تحتفظ بمؤشراتها", ja: "ドック＋右上カプセル（副モニターは個別表示）", pt: "Dock + cápsula superior; monitores extras mantêm os seus", zh: "程序坞＋右上胶囊；副屏保留各自指示器", es: "Dock + cápsula superior; monitores extras conservan los suyos", de: "Dock + Kapsel oben rechts; Nebenmonitore behalten eigene", fr: "Dock + capsule en haut ; écrans secondaires inchangés", tr: "Dock + sağ üst kapsül; ikincil ekranlar kendininkini korur", tw: "Dock＋右上膠囊；副螢幕保留各自指示器", ko: "도크 + 우상단 캡슐, 보조 모니터는 개별 유지", uk: "Док і капсула зверху; дод. монітори мають власні", pl: "Dok + kapsuła u góry; dodatkowe monitory mają własne").into(),
@@ -123,11 +171,16 @@ pub(crate) fn rows() -> Vec<Row> {
     out
 }
 
+pub(crate) fn rows() -> Vec<Row> {
+    let profile = ln::load();
+    build_rows(&profile, status_text(desktop_host_active(), native_desktop_enabled()))
+}
+
 pub(crate) fn toggle() {
     let res = if ln::enabled() {
         ln::disable_and_restore()
     } else {
-        ln::enable_with_snapshot(PROFILE_ID)
+        ln::enable_with_snapshot(PRESET_LUNA05)
     };
     match res {
         Ok(_) => {
@@ -138,14 +191,26 @@ pub(crate) fn toggle() {
     }
 }
 
-pub(crate) fn toggle_clock() {
+pub(crate) fn switch_preset() {
     if !ln::enabled() {
         return;
     }
-    let next = !ln::load().clock_widget;
-    match ln::set_clock_widget(next) {
+    let next = next_preset_id(&ln::load().profile_id);
+    match ln::switch_profile(next) {
         Ok(_) => ln::broadcast(),
-        Err(e) => note(tf!("Не удалось сохранить настройку часов Luna: {}", "Could not save Luna clock setting: {}", ar: "تعذّر حفظ إعداد ساعة Luna: {}", ja: "Luna 時計設定を保存できませんでした: {}", pt: "Não foi possível salvar a configuração do relógio Luna: {}", zh: "无法保存 Luna 时钟设置：{}", es: "No se pudo guardar el ajuste del reloj Luna: {}", de: "Luna-Uhreinstellung konnte nicht gespeichert werden: {}", fr: "Impossible d’enregistrer le réglage de l’horloge Luna : {}", tr: "Luna saat ayarı kaydedilemedi: {}", tw: "無法儲存 Luna 時鐘設定：{}", ko: "Luna 시계 설정을 저장할 수 없습니다: {}", uk: "Не вдалося зберегти налаштування годинника Luna: {}", pl: "Nie udało się zapisać ustawienia zegara Luna: {}", e)),
+        Err(e) => note(tf!("Не удалось переключить пресет Luna: {}", "Could not switch Luna preset: {}", ar: "تعذّر تبديل إعداد Luna المسبق: {}", ja: "Luna プリセットを切り替えられませんでした: {}", pt: "Não foi possível alternar a predefinição Luna: {}", zh: "无法切换 Luna 预设：{}", es: "No se pudo cambiar el preajuste de Luna: {}", de: "Luna-Voreinstellung konnte nicht gewechselt werden: {}", fr: "Impossible de changer le préréglage Luna : {}", tr: "Luna ön ayarı değiştirilemedi: {}", tw: "無法切換 Luna 預設集：{}", ko: "Luna 프리셋을 전환할 수 없습니다: {}", uk: "Не вдалося перемкнути пресет Luna: {}", pl: "Nie udało się przełączyć presetu Luna: {}", e)),
+    }
+}
+
+pub(crate) fn open_edit() {
+    if ln::enabled() {
+        ln::broadcast_cmd(ln::CMD_EDIT_ENTER);
+    }
+}
+
+pub(crate) fn open_gallery() {
+    if ln::enabled() {
+        ln::broadcast_cmd(ln::CMD_GALLERY_OPEN);
     }
 }
 
@@ -173,6 +238,7 @@ pub(crate) fn sync() -> bool {
         if a.home || i != a.page {
             return false;
         }
+        stale();
         if len_changed {
             (a.hover, a.keyed, a.pick, a.found, a.armed) = (None, None, None, None, None);
         }
@@ -183,6 +249,17 @@ pub(crate) fn sync() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn has_op(rows: &[Row], pred: fn(&Op) -> bool) -> bool {
+        rows.iter().any(|r| match r {
+            Row::Hint(inner, _) => match inner.as_ref() {
+                Row::Cycle(_, _, op) | Row::Switch(_, _, op) => pred(op),
+                _ => false,
+            },
+            Row::Cycle(_, _, op) | Row::Switch(_, _, op) => pred(op),
+            _ => false,
+        })
+    }
 
     #[test]
     fn status_text_reports_desktop_host_honestly() {
@@ -196,6 +273,57 @@ mod tests {
         assert_eq!(native, native_no_host, "NativeDesktop overrides an active rs-desktop host");
         assert!(no_host.contains("rs-desktop"));
         assert!(native.contains("NativeDesktop"));
+    }
+
+    #[test]
+    fn preset_labels_and_selection_alternate() {
+        assert_ne!(preset_label(PRESET_LUNA05), preset_label(PRESET_AURORA));
+        assert_eq!(preset_label("unknown"), preset_label(PRESET_LUNA05));
+        assert_eq!(next_preset_id(PRESET_LUNA05), PRESET_AURORA);
+        assert_eq!(next_preset_id(PRESET_AURORA), PRESET_LUNA05);
+        assert_eq!(next_preset_id("unknown"), PRESET_AURORA);
+        assert_eq!(ln::presets::preset_widgets(PRESET_LUNA05).len(), 11);
+        assert_eq!(ln::presets::preset_widgets(PRESET_AURORA).len(), 5);
+    }
+
+    #[test]
+    fn widgets_summary_counts_visible_and_hidden() {
+        let all = ln::presets::preset_widgets(PRESET_LUNA05);
+        let s_all = widgets_summary(&all);
+        assert!(s_all.contains("11") && s_all.contains('0'), "got: {s_all}");
+
+        let mut mixed = ln::presets::preset_widgets(PRESET_AURORA);
+        mixed[0].visible = false;
+        mixed[2].visible = false;
+        let s_mixed = widgets_summary(&mixed);
+        assert!(s_mixed.contains('3') && s_mixed.contains('2'), "got: {s_mixed}");
+
+        let s_empty = widgets_summary(&[]);
+        assert!(s_empty.contains('0'), "got: {s_empty}");
+    }
+
+    #[test]
+    fn build_rows_shows_m3_controls_only_when_enabled() {
+        let off = ln::Profile::default();
+        let rows_off = build_rows(&off, status_text(true, false));
+        assert!(has_op(&rows_off, |o| matches!(o, Op::LunaToggle)));
+        assert!(!has_op(&rows_off, |o| matches!(o, Op::LunaPreset | Op::LunaEdit | Op::LunaGallery)));
+
+        let on = ln::Profile {
+            enabled: true,
+            profile_id: PRESET_LUNA05.into(),
+            widgets: ln::presets::preset_widgets(PRESET_LUNA05),
+            prev: Some(ln::PrevSnapshot {
+                style: "normal".into(), floating: false, side: "bottom".into(), bar_opacity: 85, corners: "round".into(),
+            }),
+            ..ln::Profile::default()
+        };
+        let rows_on = build_rows(&on, status_text(true, false));
+        assert!(has_op(&rows_on, |o| matches!(o, Op::LunaToggle)));
+        assert!(has_op(&rows_on, |o| matches!(o, Op::LunaPreset)));
+        assert!(has_op(&rows_on, |o| matches!(o, Op::LunaEdit)));
+        assert!(has_op(&rows_on, |o| matches!(o, Op::LunaGallery)));
+        assert!(rows_on.iter().any(|r| matches!(r, Row::Info(_, v) if v.contains("11") && v.contains('0'))));
     }
 
     #[test]
