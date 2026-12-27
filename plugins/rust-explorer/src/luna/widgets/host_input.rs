@@ -49,6 +49,11 @@ pub(crate) fn hovered_action(id: &str) -> Option<HitAction> {
     STATE.with_borrow(|s| s.hits.get(id).and_then(|l| l.get(idx).map(|r| r.action.clone())))
 }
 
+/// Returns `true` when the pointer is currently inside widget `id`'s card bounds.
+pub(crate) fn is_card_hovered(id: &str) -> bool {
+    INTERACTION.with_borrow(|m| m.get(id).is_some_and(|w| w.tracking_leave))
+}
+
 /// Returns active drag-seek fraction (`0..=1000`) while user drags a progress bar.
 pub(crate) fn seek_override(id: &str) -> Option<i32> {
     INTERACTION.with_borrow(|m| m.get(id).and_then(|w| if w.seeking { w.seek_permille } else { None }))
@@ -99,19 +104,20 @@ pub(super) unsafe fn on_mouse_move(hwnd: HWND, id: &str, lx: i32, ly: i32) -> bo
         let c = wi.hover_idx != new_hover; wi.hover_idx = new_hover; c
     });
     if changed { ensure_anim_timer(hwnd, id); }
-    changed
+    changed || need_track
 }
 
 pub(super) unsafe fn on_mouse_leave(hwnd: HWND, id: &str) -> bool {
     let n = hit_count(id);
-    let changed = INTERACTION.with_borrow_mut(|m| {
-        let Some(wi) = m.get_mut(id) else { return false; };
+    let (was_in, changed) = INTERACTION.with_borrow_mut(|m| {
+        let Some(wi) = m.get_mut(id) else { return (false, false); };
+        let w_in = wi.tracking_leave;
         wi.tracking_leave = false; sync_hover_len(wi, n);
         let c = wi.hover_idx.is_some() || wi.pressed_idx.is_some();
-        wi.hover_idx = None; wi.pressed_idx = None; c
+        wi.hover_idx = None; wi.pressed_idx = None; (w_in, c)
     });
     if changed { ensure_anim_timer(hwnd, id); }
-    changed
+    changed || was_in
 }
 
 pub(super) unsafe fn on_lbutton_down(hwnd: HWND, id: &str, lx: i32, ly: i32) -> bool {

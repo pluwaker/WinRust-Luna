@@ -12,6 +12,8 @@ mod render_b;
 mod render_lyrics;
 mod render_media;
 mod render_notes;
+mod render_weather;
+mod render_weather_icons;
 mod state;
 mod state_notes;
 mod surface;
@@ -22,7 +24,7 @@ mod snapshot_test;
 #[allow(unused_imports)]
 pub(crate) use host::{
     EditEvent, EditHandler, active_page, hit_widget_at, invalidate_id, is_compact,
-    on_destroy, refresh_photo_asset, refresh_photos, reload_media, reload_weather, reposition,
+    on_destroy, refresh_photo_asset, refresh_photos, reload_media, reload_weather, reposition, reset_timer,
     set_active_page, set_edit_handler, set_lyrics_import_handler,
     set_normal_context_handler, set_photo_pick_handler, set_timer_done_handler,
     set_weather_setup_handler, sync, widget_rect_for,

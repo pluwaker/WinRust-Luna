@@ -16,7 +16,7 @@ use super::{
     host_counters,
     host_input,
     host_notes::{self, NoteEditTarget},
-    host_tip, render_a, render_b, render_lyrics, render_media, render_notes,
+    host_tip, render_a, render_b, render_lyrics, render_media, render_notes, render_weather,
     state::{HitAction, HitRegion, STATE},
     surface::{Canvas, Palette},
 };
@@ -70,16 +70,22 @@ pub(super) unsafe fn paint_widget(id: &str) {
             note_rows = rows;
         }
         WidgetKind::CpuMemory => {
-            render_a::render_cpu_memory(&c, &pal);
+            render_a::render_cpu_memory(&c, &pal, &inst);
             let snap = sysmon::snapshot();
             host_tip::set_tooltip(hwnd, &format!("{:.1} / {:.1} GiB", snap.mem_avail_gib, snap.mem_total_gib));
         }
-        WidgetKind::Timer => hits = STATE.with_borrow_mut(|s| {
-            let t = s.timer_mut(&inst.content_id).clone();
-            render_a::render_timer(&c, &pal, &inst, &t, vis)
-        }),
-        WidgetKind::Month => hits = STATE.with_borrow(|s| render_b::render_month(&c, &pal, &inst, &s.calendar, vis)),
-        WidgetKind::Forecast => hits = render_b::render_forecast(&c, &pal, &inst, vis),
+        WidgetKind::Timer => {
+            let hov = host_input::is_card_hovered(id);
+            hits = STATE.with_borrow_mut(|s| {
+                let t = s.timer_mut(&inst.content_id).clone();
+                render_a::render_timer(&c, &pal, &inst, &t, hov, vis)
+            });
+        }
+        WidgetKind::Month => {
+            let hov = host_input::is_card_hovered(id);
+            hits = STATE.with_borrow(|s| render_b::render_month(&c, &pal, &inst, &s.calendar, hov, vis));
+        }
+        WidgetKind::Forecast => hits = render_weather::render_forecast(&c, &pal, &inst, vis),
         WidgetKind::Clock => render_b::render_clock(&c, &pal),
         WidgetKind::AnalogClock => render_b::render_analog_clock(&c, &pal),
         WidgetKind::NowPlaying | WidgetKind::RecordPlayer => {
@@ -100,8 +106,11 @@ pub(super) unsafe fn paint_widget(id: &str) {
             let snap = media::snapshot();
             let status = media::lyrics_status();
             let source = media::lyrics_source();
+            let cov_px = c.px(36).max(24) as u32;
+            let cover = media::current_cover(cov_px, cov_px);
+            let hov = host_input::is_card_hovered(id);
             let scroll = STATE.with_borrow(|s| s.lyrics_offset(id, std::time::Instant::now()));
-            hits = render_lyrics::render_lyrics(&c, &pal, &inst, snap.as_ref(), media::current_pos_ms(), &status, source, scroll, vis);
+            hits = render_lyrics::render_lyrics(&c, &pal, &inst, snap.as_ref(), media::current_pos_ms(), &status, source, scroll, cover.as_ref(), hov, vis);
         }
     }
 

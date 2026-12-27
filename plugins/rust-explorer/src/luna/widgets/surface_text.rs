@@ -72,6 +72,42 @@ impl Canvas {
         }
     }
 
+    pub(crate) fn fill_poly(&self, pts: &[PointF], argb: u32) {
+        if pts.len() < 3 { return; }
+        unsafe {
+            self.with_graphics(|g| {
+                let mut br: *mut GpSolidFill = ptr::null_mut();
+                if GdipCreateSolidFill(argb, &mut br) == 0 && !br.is_null() {
+                    GdipFillPolygon(g, br as *mut GpBrush, pts.as_ptr(), pts.len() as i32, FillModeAlternate);
+                    GdipDeleteBrush(br as *mut GpBrush);
+                }
+            });
+        }
+    }
+
+    pub(crate) fn measure_text_width(&self, text: &str, px: i32, weight: i32) -> i32 {
+        if text.is_empty() { return 0; }
+        let face = winrust_common::style::custom_ui_font().unwrap_or_else(|| crate::ui::ui_face().to_string());
+        let wide_face = crate::w(&face);
+        let wide_txt = crate::w(text);
+        let len = wide_txt.len().saturating_sub(1) as i32;
+        if len <= 0 { return 0; }
+        unsafe {
+            let font = CreateFontW(
+                -px.max(8), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET as u32,
+                OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32,
+                CLEARTYPE_QUALITY as u32, (DEFAULT_PITCH | FF_DONTCARE) as u32,
+                wide_face.as_ptr(),
+            );
+            let old = SelectObject(self.dc, font as HGDIOBJ);
+            let mut sz = windows_sys::Win32::Foundation::SIZE::default();
+            let ok = GetTextExtentPoint32W(self.dc, wide_txt.as_ptr(), len, &mut sz) != 0;
+            SelectObject(self.dc, old);
+            if !font.is_null() { DeleteObject(font as HGDIOBJ); }
+            if ok { sz.cx.max(0) } else { (text.chars().count() as i32 * px) / 2 }
+        }
+    }
+
     pub(crate) fn draw_text(&self, text: &str, r: RECT, px: i32, weight: i32, rgb: u32, flags: u32) {
         if text.is_empty() || r.right <= r.left || r.bottom <= r.top { return; }
         let face = winrust_common::style::custom_ui_font().unwrap_or_else(|| crate::ui::ui_face().to_string());

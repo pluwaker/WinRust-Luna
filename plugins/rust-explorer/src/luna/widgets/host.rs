@@ -218,6 +218,10 @@ pub(crate) fn hit_widget_at(screen_pt: [i32; 2]) -> Option<String> {
 pub(crate) fn set_active_page(page: u8) { STATE.with_borrow_mut(|s| s.active_page = page % 2); }
 #[allow(dead_code)] pub(crate) fn is_compact() -> bool { STATE.with_borrow(|s| s.compact) }
 pub(crate) fn reload_weather() { weather::reload_from_disk(); let _ = weather::poll_and_refresh(true); unsafe { repaint_where(|w| w.kind == WidgetKind::Forecast); } }
+pub(crate) fn reset_timer(content_id: &str, widget_id: &str) {
+    STATE.with_borrow_mut(|s| s.timer_reset(content_id));
+    unsafe { paint_widget(widget_id); }
+}
 pub(crate) fn refresh_photo_asset(asset_id: &str) {
     if photo_cache::invalidate_asset(asset_id) {
         HOST.with_borrow(|h| {

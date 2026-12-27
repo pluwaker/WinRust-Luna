@@ -14,7 +14,8 @@ use winrust_common::{
     },
     t,
 };
-use super::weather_json::{self, Json};
+use super::{weather_fmt, weather_json::{self, Json}};
+pub(crate) use super::weather_fmt::{format_daily_label, format_hourly_labels};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CACHE_TTL_MS: u64 = 30 * 60 * 1000;
@@ -61,18 +62,6 @@ fn curl_https(url: &str) -> Result<String, String> {
     String::from_utf8(out.stdout).map_err(|e| e.to_string())
 }
 
-fn url_encode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
 pub(crate) fn parse_geocoding(payload: &str) -> Result<Vec<WeatherConfig>, String> {
     let root = weather_json::parse(payload).ok_or_else(|| "invalid geocoding JSON".to_string())?;
     let Some(arr) = root.get("results").and_then(Json::as_arr) else {
@@ -94,6 +83,7 @@ pub(crate) fn parse_forecast(payload: &str, fetched_utc_ms: u64) -> Result<Weath
     let cur = root.get("current").ok_or_else(|| "missing current weather".to_string())?;
     let temp_c = cur.get("temperature_2m").and_then(Json::as_f64).ok_or_else(|| "missing temperature".to_string())? as f32;
     let code = cur.get("weather_code").and_then(Json::as_f64).unwrap_or(0.0).max(0.0) as u16;
+    let cur_time = cur.get("time").and_then(Json::as_str);
 
     let daily_obj = root.get("daily");
     let d_times = daily_obj.and_then(|d| d.get("time")).and_then(Json::as_arr).unwrap_or(&[]);
@@ -102,7 +92,7 @@ pub(crate) fn parse_forecast(payload: &str, fetched_utc_ms: u64) -> Result<Weath
     let d_min = daily_obj.and_then(|d| d.get("temperature_2m_min")).and_then(Json::as_arr).unwrap_or(&[]);
     let mut daily = Vec::new();
     for i in 0..d_times.len().min(5) {
-        let label = d_times[i].as_str().map(|s| s.get(5..10).unwrap_or(s)).unwrap_or("").to_string();
+        let label = d_times[i].as_str().unwrap_or("").to_string();
         let (Some(lo), Some(hi)) = (d_min.get(i).and_then(Json::as_f64), d_max.get(i).and_then(Json::as_f64)) else { continue };
         let c = d_codes.get(i).and_then(Json::as_f64).unwrap_or(0.0).max(0.0) as u16;
         daily.push(DailyPoint { day_label: label, code: c, min_c: lo as f32, max_c: hi as f32 });
@@ -114,8 +104,9 @@ pub(crate) fn parse_forecast(payload: &str, fetched_utc_ms: u64) -> Result<Weath
     let h_times = hourly_obj.and_then(|h| h.get("time")).and_then(Json::as_arr).unwrap_or(&[]);
     let h_temps = hourly_obj.and_then(|h| h.get("temperature_2m")).and_then(Json::as_arr).unwrap_or(&[]);
     let h_codes = hourly_obj.and_then(|h| h.get("weather_code")).and_then(Json::as_arr).unwrap_or(&[]);
+    let start = weather_fmt::find_hourly_start(h_times, cur_time);
     let mut hourly = Vec::new();
-    for i in 0..h_times.len().min(8) {
+    for i in start..h_times.len().min(start + 6) {
         let label = h_times[i].as_str().and_then(|s| s.split('T').nth(1)).unwrap_or("").to_string();
         let Some(t) = h_temps.get(i).and_then(Json::as_f64) else { continue };
         let c = h_codes.get(i).and_then(Json::as_f64).unwrap_or(0.0).max(0.0) as u16;
@@ -126,10 +117,8 @@ pub(crate) fn parse_forecast(payload: &str, fetched_utc_ms: u64) -> Result<Weath
 
 /// Searches cities via Open-Meteo geocoding (synchronous; call from worker thread or via `search_cities_async`).
 pub(crate) fn search_cities(query: &str) -> Result<Vec<WeatherConfig>, String> {
-    let q = query.trim();
-    if q.is_empty() { return Ok(Vec::new()); }
-    let url = format!("https://geocoding-api.open-meteo.com/v1/search?name={}&count=6&format=json", url_encode(q));
-    parse_geocoding(&curl_https(&url)?)
+    if query.trim().is_empty() { return Ok(Vec::new()); }
+    parse_geocoding(&curl_https(&weather_fmt::geocoding_url(query, winrust_common::lang()))?)
 }
 
 /// Asynchronous wrapper for `editor-m3`'s city picker dialog.
@@ -226,6 +215,7 @@ pub(crate) fn weather_label(code: u16) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use winrust_common::Lang;
 
     #[test]
     fn parses_open_meteo_geocoding_and_forecast_payloads() {
@@ -245,7 +235,41 @@ mod tests {
         assert_eq!(cache.hourly.len(), 2);
         assert_eq!(cache.hourly[0].hour_label, "12:00");
         assert_eq!(cache.daily.len(), 2);
-        assert_eq!(cache.daily[0].day_label, "12-27");
+        assert_eq!(cache.daily[0].day_label, "2026-12-27");
+    }
+
+    #[test]
+    fn geocoding_url_includes_language_param() {
+        let ru = weather_fmt::geocoding_url("Рязань", Lang::Ru);
+        assert!(ru.contains("&language=ru"), "url={ru}");
+        let en = weather_fmt::geocoding_url("Ryazan", Lang::En);
+        assert!(en.contains("&language=en"), "url={en}");
+        assert!(weather_fmt::geocoding_url("Berlin", Lang::ZhTw).contains("&language=zh"));
+    }
+
+    #[test]
+    fn b05_current_time_1955_slices_6_hours_across_midnight() {
+        let fc = r#"{
+            "current":{"time":"2026-12-27T19:55","temperature_2m":-3.2,"weather_code":3},
+            "hourly":{
+                "time":["2026-12-27T18:00","2026-12-27T19:00","2026-12-27T20:00","2026-12-27T21:00","2026-12-27T22:00","2026-12-27T23:00","2026-12-28T00:00","2026-12-28T01:00"],
+                "temperature_2m":[-2,-3,-3,-3,-2,-2,-3,-4],
+                "weather_code":[3,3,3,3,3,3,3,3]
+            },
+            "daily":{
+                "time":["2026-12-27","2026-12-28","2026-12-29","2026-12-30","2026-12-31"],
+                "weather_code":[3,3,71,2,0],
+                "temperature_2m_min":[-4,-3,-3,-2,-1],
+                "temperature_2m_max":[-2,-2,1,0,0]
+            }
+        }"#;
+        let cache = parse_forecast(fc, 1).unwrap();
+        assert_eq!(cache.hourly.len(), 6);
+        let ru_hours: Vec<String> = cache.hourly.iter().enumerate().map(|(i, h)| weather_fmt::format_hour_label_in(i, &h.hour_label, Lang::Ru)).collect();
+        assert_eq!(ru_hours, vec!["Сейчас", "20ч", "21ч", "22ч", "23ч", "00ч"]);
+        let ru_days: Vec<String> = cache.daily.iter().enumerate().map(|(i, d)| weather_fmt::format_daily_label_in(i, &d.day_label, Lang::Ru)).collect();
+        assert_eq!(ru_days, vec!["Сегодня", "Пн", "Вт", "Ср", "Чт"]);
+        assert_eq!(weather_fmt::format_daily_label_in(1, "12-28", Lang::Ru), "12-28");
     }
 
     #[test]

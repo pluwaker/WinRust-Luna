@@ -6,4 +6,5 @@ pub(crate) mod media_cover;
 pub(crate) mod photo_cache;
 pub(crate) mod sysmon;
 pub(crate) mod weather;
+pub(crate) mod weather_fmt;
 pub(crate) mod weather_json;

@@ -40,7 +40,7 @@ fn save_pinned_source(desktop_hwnd: HWND, app_id: &str) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NormalCmd {
     PhotoAdd = 1, PhotoReplace = 2, PhotoCrop = 3, LyricsImport = 4, LyricsSource = 5,
-    WeatherCity = 6, WeatherRefresh = 7, EditWidgets = 8, Hide = 9,
+    WeatherCity = 6, WeatherRefresh = 7, EditWidgets = 8, Hide = 9, TimerReset = 10,
 }
 
 impl NormalCmd {
@@ -49,6 +49,7 @@ impl NormalCmd {
             1 => Self::PhotoAdd, 2 => Self::PhotoReplace, 3 => Self::PhotoCrop,
             4 => Self::LyricsImport, 5 => Self::LyricsSource, 6 => Self::WeatherCity,
             7 => Self::WeatherRefresh, 8 => Self::EditWidgets, 9 => Self::Hide,
+            10 => Self::TimerReset,
             _ => return None,
         })
     }
@@ -58,7 +59,8 @@ impl NormalCmd {
             Self::PhotoAdd | Self::PhotoReplace => "\u{E91B}",
             Self::PhotoCrop => "\u{E7A8}", Self::LyricsImport => "\u{E8A5}",
             Self::LyricsSource => "\u{E8AB}", Self::WeatherCity => "\u{E707}",
-            Self::WeatherRefresh => "\u{E72C}", Self::EditWidgets => "\u{E70F}", Self::Hide => "\u{ED1A}",
+            Self::WeatherRefresh => "\u{E72C}", Self::EditWidgets => "\u{E70F}",
+            Self::Hide => "\u{ED1A}", Self::TimerReset => "\u{E72C}",
         }
     }
 
@@ -71,6 +73,7 @@ impl NormalCmd {
             Self::LyricsSource => t!("Переключить источник текста", "Switch lyrics source", tw: "切換歌詞來源"),
             Self::WeatherCity => t!("Город погоды…", "Weather city…", tw: "天氣城市…"),
             Self::WeatherRefresh => t!("Обновить прогноз", "Refresh forecast", tw: "重新整理預報"),
+            Self::TimerReset => t!("Сбросить таймер", "Reset timer", tw: "重設計時器"),
             Self::EditWidgets => t!("Изменить виджеты", "Edit widgets", tw: "編輯微件"),
             Self::Hide => t!("Скрыть", "Hide", tw: "隱藏"),
         }
@@ -83,6 +86,7 @@ pub(super) fn menu_items_for(w: &WidgetInstance) -> Vec<NormalCmd> {
         WidgetKind::Photo => vec![NormalCmd::PhotoCrop, NormalCmd::PhotoReplace],
         WidgetKind::Lyrics => vec![NormalCmd::LyricsImport, NormalCmd::LyricsSource],
         WidgetKind::Forecast => vec![NormalCmd::WeatherCity, NormalCmd::WeatherRefresh],
+        WidgetKind::Timer => vec![NormalCmd::TimerReset],
         _ => Vec::new(),
     };
     out.extend([NormalCmd::EditWidgets, NormalCmd::Hide]);
@@ -221,6 +225,7 @@ pub(crate) fn show_normal_context_menu(desktop_hwnd: HWND, widget_id: &str, pt: 
         }
         NormalCmd::WeatherCity => city_dialog::open(desktop_hwnd),
         NormalCmd::WeatherRefresh => super::super::widgets::reload_weather(),
+        NormalCmd::TimerReset => super::super::widgets::reset_timer(&w.content_id, widget_id),
         NormalCmd::EditWidgets => session::enter_edit(desktop_hwnd),
         NormalCmd::Hide => {
             let mut p = luna::load();

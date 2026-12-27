@@ -5,7 +5,7 @@ use winrust_common::luna as ln;
 
 #[path = "luna_media.rs"]
 mod luna_media;
-pub(crate) use luna_media::{cycle_lyrics_source, cycle_media_source, toggle_trace};
+pub(crate) use luna_media::{cycle_lyrics_source, cycle_media_source, cycle_top_gap, toggle_trace};
 
 const PRESET_LUNA05: &str = "luna05";
 const PRESET_AURORA: &str = "aurora";
@@ -51,23 +51,7 @@ fn preset_hint() -> &'static str {
 pub(crate) fn widgets_summary(widgets: &[ln::WidgetInstance]) -> String {
     let visible = widgets.iter().filter(|w| w.visible).count();
     let hidden = widgets.len().saturating_sub(visible);
-    tf!(
-        "{} видимых, {} скрыто",
-        "{} visible, {} hidden",
-        ar: "{} مرئية، {} مخفية",
-        ja: "表示 {}、非表示 {}",
-        pt: "{} visíveis, {} ocultos",
-        zh: "{} 个显示，{} 个隐藏",
-        es: "{} visibles, {} ocultos",
-        de: "{} sichtbar, {} ausgeblendet",
-        fr: "{} visibles, {} masqués",
-        tr: "{} görünür, {} gizli",
-        tw: "{} 個顯示，{} 個隱藏",
-        ko: "표시 {}, 숨김 {}",
-        uk: "{} видимих, {} приховано",
-        pl: "{} widocznych, {} ukrytych",
-        visible, hidden
-    )
+    tf!("{} видимых, {} скрыто", "{} visible, {} hidden", ar: "{} مرئية، {} مخفية", ja: "表示 {}、非表示 {}", pt: "{} visíveis, {} ocultos", zh: "{} 个显示，{} 个隐藏", es: "{} visibles, {} ocultos", de: "{} sichtbar, {} ausgeblendet", fr: "{} visibles, {} masqués", tr: "{} görünür, {} gizli", tw: "{} 個顯示，{} 個隱藏", ko: "표시 {}, 숨김 {}", uk: "{} видимих, {} приховано", pl: "{} widocznych, {} ukrytych", visible, hidden)
 }
 
 fn side_label(side: &str) -> &'static str {
@@ -91,23 +75,7 @@ pub(crate) fn rollback_summary(prev: Option<&ln::PrevSnapshot>) -> Option<String
     } else {
         t!("у края", "docked", ar: "مثبّت", ja: "固定", pt: "encaixada", zh: "停靠", es: "acoplada", de: "angedockt", fr: "ancrée", tr: "sabit", tw: "停靠", ko: "고정", uk: "біля краю", pl: "zadokowany")
     };
-    Some(tf!(
-        "{}, {}%, {}, {}",
-        "{}, {}%, {}, {}",
-        ar: "{}، {}%، {}، {}",
-        ja: "{}、{}%、{}、{}",
-        pt: "{}, {}%, {}, {}",
-        zh: "{}，{}%，{}，{}",
-        es: "{}, {}%, {}, {}",
-        de: "{}, {} %, {}, {}",
-        fr: "{}, {} %, {}, {}",
-        tr: "{}, %{}, {}, {}",
-        tw: "{}，{}%，{}，{}",
-        ko: "{}, {}%, {}, {}",
-        uk: "{}, {}%, {}, {}",
-        pl: "{}, {}%, {}, {}",
-        style, opacity, layout, side
-    ))
+    Some(tf!("{}, {}%, {}, {}", "{}, {}%, {}, {}", ar: "{}، {}%، {}، {}", ja: "{}、{}%、{}、{}", pt: "{}, {}%, {}, {}", zh: "{}，{}%，{}，{}", es: "{}, {}%, {}, {}", de: "{}, {} %, {}, {}", fr: "{}, {} %, {}, {}", tr: "{}, %{}, {}, {}", tw: "{}，{}%，{}，{}", ko: "{}, {}%, {}, {}", uk: "{}, {}%, {}, {}", pl: "{}, {}%, {}, {}", style, opacity, layout, side))
 }
 
 /// Pure A03 status text describing whether desktop widget cards can appear on the active host.
@@ -121,7 +89,7 @@ pub(crate) fn status_text(host_active: bool, native_desktop: bool) -> &'static s
     }
 }
 
-fn build_rows(profile: &ln::Profile, status: &'static str) -> Vec<Row> {
+fn build_rows(profile: &ln::Profile, status: &'static str, has_backup: bool) -> Vec<Row> {
     let mut out = vec![
         Row::Header(heading().into()),
         Row::Switch(
@@ -156,6 +124,18 @@ fn build_rows(profile: &ln::Profile, status: &'static str) -> Vec<Row> {
             ),
         ]);
         out.extend(luna_media::rows(profile));
+        out.push(Row::Cycle(
+            t!("Восстановить эталон Luna 05", "Restore Luna 05 factory", ar: "استعادة تخطيط Luna 05 الأصلي", ja: "Luna 05 初期配置を復元", pt: "Restaurar padrão Luna 05", zh: "恢复 Luna 05 默认布局", es: "Restaurar Luna 05 de fábrica", de: "Luna 05 Standard wiederherstellen", fr: "Restaurer Luna 05 d’origine", tr: "Luna 05 varsayılanını geri yükle", tw: "還原 Luna 05 預設版面", ko: "Luna 05 기본 배치 복원", uk: "Відновити еталон Luna 05", pl: "Przywróć wzorzec Luna 05").into(),
+            String::new,
+            Op::LunaRestoreFactory,
+        ));
+        if has_backup {
+            out.push(Row::Cycle(
+                t!("Вернуть личную копию", "Restore personal backup", ar: "استعادة النسخة الشخصية", ja: "個人バックアップを復元", pt: "Restaurar cópia pessoal", zh: "恢复个人备份", es: "Restaurar copia personal", de: "Persönliche Sicherung wiederherstellen", fr: "Restaurer la sauvegarde personnelle", tr: "Kişisel yedeği geri yükle", tw: "還原個人備份", ko: "개인 백업 복원", uk: "Повернути особисту копію", pl: "Przywróć kopię osobistą").into(),
+                String::new,
+                Op::LunaRestoreBackup,
+            ));
+        }
     }
     out.push(Row::Info(
         t!("Состояние рабочего стола", "Desktop status", ar: "حالة سطح المكتب", ja: "デスクトップの状態", pt: "Status da área de trabalho", zh: "桌面状态", es: "Estado del escritorio", de: "Desktop-Status", fr: "État du bureau", tr: "Masaüstü durumu", tw: "桌面狀態", ko: "바탕 화면 상태", uk: "Стан робочого стола", pl: "Stan pulpitu").into(),
@@ -178,7 +158,7 @@ fn build_rows(profile: &ln::Profile, status: &'static str) -> Vec<Row> {
 
 pub(crate) fn rows() -> Vec<Row> {
     let profile = ln::load();
-    build_rows(&profile, status_text(desktop_host_active(), native_desktop_enabled()))
+    build_rows(&profile, status_text(desktop_host_active(), native_desktop_enabled()), ln::backup::has_user_backup())
 }
 
 pub(crate) fn toggle() {
@@ -197,9 +177,7 @@ pub(crate) fn toggle() {
 }
 
 pub(crate) fn switch_preset() {
-    if !ln::enabled() {
-        return;
-    }
+    if !ln::enabled() { return; }
     let next = next_preset_id(&ln::load().profile_id);
     match ln::switch_profile(next) {
         Ok(_) => ln::broadcast(),
@@ -208,14 +186,26 @@ pub(crate) fn switch_preset() {
 }
 
 pub(crate) fn open_edit() {
-    if ln::enabled() {
-        ln::broadcast_cmd(ln::CMD_EDIT_ENTER);
-    }
+    if ln::enabled() { ln::broadcast_cmd(ln::CMD_EDIT_ENTER); }
 }
 
 pub(crate) fn open_gallery() {
-    if ln::enabled() {
-        ln::broadcast_cmd(ln::CMD_GALLERY_OPEN);
+    if ln::enabled() { ln::broadcast_cmd(ln::CMD_GALLERY_OPEN); }
+}
+
+pub(crate) fn restore_factory() {
+    if !ln::enabled() { return; }
+    match ln::backup::restore_luna05_factory() {
+        Ok(_) => ln::broadcast(),
+        Err(e) => note(tf!("Не удалось восстановить эталон Luna 05: {}", "Could not restore Luna 05 factory: {}", ar: "تعذّرت استعادة تخطيط Luna 05 الأصلي: {}", ja: "Luna 05 初期配置を復元できませんでした: {}", pt: "Não foi possível restaurar o padrão Luna 05: {}", zh: "无法恢复 Luna 05 默认布局：{}", es: "No se pudo restaurar Luna 05 de fábrica: {}", de: "Luna 05 Standard konnte nicht wiederhergestellt werden: {}", fr: "Impossible de restaurer Luna 05 d’origine : {}", tr: "Luna 05 varsayılanı geri yüklenemedi: {}", tw: "無法還原 Luna 05 預設版面：{}", ko: "Luna 05 기본 배치를 복원할 수 없습니다: {}", uk: "Не вдалося відновити еталон Luna 05: {}", pl: "Nie udało się przywrócić wzorca Luna 05: {}", e)),
+    }
+}
+
+pub(crate) fn restore_backup() {
+    if !ln::enabled() { return; }
+    match ln::backup::restore_user_backup() {
+        Ok(_) => ln::broadcast(),
+        Err(e) => note(tf!("Не удалось вернуть личную копию: {}", "Could not restore personal backup: {}", ar: "تعذّرت استعادة النسخة الشخصية: {}", ja: "個人バックアップを復元できませんでした: {}", pt: "Não foi possível restaurar a cópia pessoal: {}", zh: "无法恢复个人备份：{}", es: "No se pudo restaurar la copia personal: {}", de: "Persönliche Sicherung konnte nicht wiederhergestellt werden: {}", fr: "Impossible de restaurer la sauvegarde personnelle : {}", tr: "Kişisel yedek geri yüklenemedi: {}", tw: "無法還原個人備份：{}", ko: "개인 백업을 복원할 수 없습니다: {}", uk: "Не вдалося повернути особисту копію: {}", pl: "Nie udało się przywrócić kopii osobistej: {}", e)),
     }
 }
 
@@ -310,9 +300,9 @@ mod tests {
     #[test]
     fn build_rows_shows_m3_controls_only_when_enabled() {
         let off = ln::Profile::default();
-        let rows_off = build_rows(&off, status_text(true, false));
+        let rows_off = build_rows(&off, status_text(true, false), true);
         assert!(has_op(&rows_off, |o| matches!(o, Op::LunaToggle)));
-        assert!(!has_op(&rows_off, |o| matches!(o, Op::LunaPreset | Op::LunaEdit | Op::LunaGallery | Op::LunaMediaSource | Op::LunaLyricsSource | Op::LunaTrace)));
+        assert!(!has_op(&rows_off, |o| matches!(o, Op::LunaPreset | Op::LunaEdit | Op::LunaGallery | Op::LunaMediaSource | Op::LunaLyricsSource | Op::LunaTopGap | Op::LunaTrace | Op::LunaRestoreFactory | Op::LunaRestoreBackup)));
 
         let on = ln::Profile {
             enabled: true,
@@ -323,15 +313,22 @@ mod tests {
             }),
             ..ln::Profile::default()
         };
-        let rows_on = build_rows(&on, status_text(true, false));
-        assert!(has_op(&rows_on, |o| matches!(o, Op::LunaToggle)));
-        assert!(has_op(&rows_on, |o| matches!(o, Op::LunaPreset)));
-        assert!(has_op(&rows_on, |o| matches!(o, Op::LunaEdit)));
-        assert!(has_op(&rows_on, |o| matches!(o, Op::LunaGallery)));
-        assert!(has_op(&rows_on, |o| matches!(o, Op::LunaMediaSource)));
-        assert!(has_op(&rows_on, |o| matches!(o, Op::LunaLyricsSource)));
-        assert!(has_op(&rows_on, |o| matches!(o, Op::LunaTrace)));
-        assert!(rows_on.iter().any(|r| matches!(r, Row::Info(_, v) if v.contains("11") && v.contains('0'))));
+        let rows_no_bak = build_rows(&on, status_text(true, false), false);
+        assert!(has_op(&rows_no_bak, |o| matches!(o, Op::LunaToggle)));
+        assert!(has_op(&rows_no_bak, |o| matches!(o, Op::LunaPreset)));
+        assert!(has_op(&rows_no_bak, |o| matches!(o, Op::LunaEdit)));
+        assert!(has_op(&rows_no_bak, |o| matches!(o, Op::LunaGallery)));
+        assert!(has_op(&rows_no_bak, |o| matches!(o, Op::LunaMediaSource)));
+        assert!(has_op(&rows_no_bak, |o| matches!(o, Op::LunaLyricsSource)));
+        assert!(has_op(&rows_no_bak, |o| matches!(o, Op::LunaTopGap)));
+        assert!(has_op(&rows_no_bak, |o| matches!(o, Op::LunaTrace)));
+        assert!(has_op(&rows_no_bak, |o| matches!(o, Op::LunaRestoreFactory)));
+        assert!(!has_op(&rows_no_bak, |o| matches!(o, Op::LunaRestoreBackup)));
+        assert!(rows_no_bak.iter().any(|r| matches!(r, Row::Info(_, v) if v.contains("11") && v.contains('0'))));
+
+        let rows_bak = build_rows(&on, status_text(true, false), true);
+        assert!(has_op(&rows_bak, |o| matches!(o, Op::LunaRestoreFactory)));
+        assert!(has_op(&rows_bak, |o| matches!(o, Op::LunaRestoreBackup)));
     }
 
     #[test]

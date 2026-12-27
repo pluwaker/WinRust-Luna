@@ -1,4 +1,4 @@
-//! Renderer for the `Notes` checklist widget card with active focus ring, `+`, `✎`, and `×` controls.
+//! Renderer for the `Notes` checklist widget card: amber header, pencil add trigger, hairline divider, clean rows.
 use winrust_common::{luna::{WidgetInstance, tokens}, t};
 use windows_sys::Win32::{Foundation::RECT, Graphics::Gdi::*};
 use super::{
@@ -16,59 +16,58 @@ fn rect(l: i32, t_: i32, r: i32, b: i32) -> RECT {
     RECT { left: l, top: t_, right: r.max(l + 1), bottom: b.max(t_ + 1) }
 }
 
+fn draw_pencil_icon(c: &Canvas, cx: f32, cy: f32, sz: f32, argb: u32) {
+    let sw = (sz * 0.14).max(1.5);
+    let h = sz * 0.42;
+    c.draw_line(cx - h * 0.72, cy + h * 0.88, cx + h * 0.56, cy - h * 0.40, sw * 1.4, argb);
+    c.draw_line(cx + h * 0.72, cy - h * 0.56, cx + h * 0.90, cy - h * 0.74, sw * 1.4, argb);
+    c.draw_line(cx - h * 0.92, cy + h * 0.96, cx - h * 0.55, cy + h * 0.88, sw, argb);
+}
+
 /// Renders the `Notes` checklist card; returns `(hits, quick_add_rect, item_text_rects)`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_notes(
-    c: &Canvas,
-    pal: &Palette,
-    w: &WidgetInstance,
-    ns: &NoteState,
-    compact_switch: Option<u8>,
-    editing: Option<NoteEditTarget>,
-    hovered_action: Option<&HitAction>,
-    vis: impl Fn(usize) -> HitVisual,
+    c: &Canvas, pal: &Palette, w: &WidgetInstance, ns: &NoteState,
+    compact_switch: Option<u8>, editing: Option<NoteEditTarget>,
+    hovered_action: Option<&HitAction>, vis: impl Fn(usize) -> HitVisual,
 ) -> (Vec<HitRegion>, RECT, Vec<(u64, RECT)>) {
     c.draw_card_bg(pal, tokens::WIDGET_RADIUS);
     let mut hits = Vec::new();
     let mut row_rects = Vec::new();
-    let pad = c.px(14);
+    let pad = c.px(16);
     let hdr_h = c.px(24);
     let pending = ns.items.iter().filter(|i| !i.done).count();
     let title = if w.title.is_empty() { t!("Заметки", "Notes", tw: "筆記").to_string() } else { w.title.clone() };
-    c.draw_text(&title, rect(pad, pad, c.w - pad - c.px(44), pad + hdr_h), c.px(14), 600, pal.fg, LEFT_VCENTER);
-    c.draw_text(&pending.to_string(), rect(c.w - pad - c.px(40), pad, c.w - pad, pad + hdr_h), c.px(12), 600, pal.accent, RIGHT_VCENTER);
+    let pen_sz = c.px(26);
+    let pen_r = rect(c.w - pad - pen_sz, pad - c.px(1), c.w - pad, pad + hdr_h + c.px(1));
+    let count_right = pen_r.left - c.px(6);
+    let title_right = if pending > 0 { count_right - c.px(26) } else { count_right };
+    let title_right = if compact_switch.is_some() { title_right - c.px(52) } else { title_right };
+    c.draw_text(&title, rect(pad, pad, title_right.max(pad + c.px(40)), pad + hdr_h), c.px(16), 600, pal.accent, LEFT_VCENTER);
 
+    if pending > 0 {
+        c.draw_text(&pending.to_string(), rect(count_right - c.px(28), pad, count_right, pad + hdr_h), c.px(12), 500, pal.muted, RIGHT_VCENTER);
+    }
     if let Some(target_page) = compact_switch {
-        let sw_r = rect(c.w - pad - c.px(76), pad + c.px(2), c.w - pad - c.px(28), pad + hdr_h - c.px(2));
+        let sw_r = rect(count_right - c.px(74), pad + c.px(2), count_right - c.px(28), pad + hdr_h - c.px(2));
         c.fill_round_rect(sw_r.left as f32, sw_r.top as f32, (sw_r.right - sw_r.left) as f32, (sw_r.bottom - sw_r.top) as f32, c.px(8) as f32, pal.tile_argb);
         c.draw_text(t!("Фото", "Photo", tw: "相片"), sw_r, c.px(10), 500, pal.fg, CENTER_VCENTER);
         hits.push(HitRegion { rect: sw_r, action: HitAction::PageSwitch(target_page) });
     }
 
-    let input_h = c.px(28);
-    let err_h = if ns.save_error.is_some() { c.px(22) } else { 0 };
-    let add_w = c.px(28);
-    let input_r = rect(pad, c.h - pad - input_h - err_h, c.w - pad - add_w - c.px(6), c.h - pad - err_h);
-    let add_r = rect(input_r.right + c.px(6), input_r.top, c.w - pad, input_r.bottom);
-    let input_focused = editing == Some(NoteEditTarget::QuickAdd);
-    let iv = vis(hits.len());
-    let fill = if input_focused { tokens::argb(EDIT_BG_RGB, 255) }
-        else { tokens::argb(0xFFFFFF, 22u8.saturating_add((iv.hover_t * 20.0).round() as u8)) };
-    c.fill_round_rect(input_r.left as f32, input_r.top as f32, (input_r.right - input_r.left) as f32, (input_r.bottom - input_r.top) as f32, c.px(8) as f32, fill);
-    if input_focused || iv.focused {
-        c.stroke_round_rect(input_r.left as f32, input_r.top as f32, (input_r.right - input_r.left) as f32, (input_r.bottom - input_r.top) as f32, c.px(8) as f32, c.px(2).max(2) as f32, tokens::argb(pal.accent, if input_focused { 255 } else { 150 }));
+    let pv = vis(hits.len());
+    if pv.hover_t > 0.05 || pv.pressed || pv.focused {
+        let a = if pv.pressed { 65 } else { 22u8.saturating_add((pv.hover_t * 28.0).round() as u8) };
+        c.fill_round_rect(pen_r.left as f32, pen_r.top as f32, (pen_r.right - pen_r.left) as f32, (pen_r.bottom - pen_r.top) as f32, c.px(7) as f32, tokens::argb(0xFFFFFF, a));
     }
-    if !input_focused {
-        c.draw_text(t!("Добавить задачу…", "Add a task…", tw: "新增待辦…"), rect(input_r.left + c.px(10), input_r.top, input_r.right - c.px(6), input_r.bottom), c.px(12), 400, pal.muted, LEFT_VCENTER);
-    }
-    hits.push(HitRegion { rect: input_r, action: HitAction::NoteFocusInput });
+    let pen_col = if pv.hover_t > 0.2 || pv.focused { pal.accent } else { pal.fg };
+    draw_pencil_icon(c, (pen_r.left + pen_r.right) as f32 * 0.5, (pen_r.top + pen_r.bottom) as f32 * 0.5, c.px(14) as f32, tokens::argb(pen_col, 240));
+    hits.push(HitRegion { rect: pen_r, action: HitAction::NoteAdd });
 
-    let av = vis(hits.len());
-    let add_fill = if av.pressed { tokens::argb(pal.accent, 200) } else { tokens::argb(pal.accent, 220u8.saturating_add((av.hover_t * 35.0).round() as u8)) };
-    c.fill_round_rect(add_r.left as f32, add_r.top as f32, (add_r.right - add_r.left) as f32, (add_r.bottom - add_r.top) as f32, c.px(8) as f32, add_fill);
-    c.draw_text("+", add_r, c.px(16), 600, pal.on_accent, CENTER_VCENTER);
-    hits.push(HitRegion { rect: add_r, action: HitAction::NoteAdd });
+    let div_y = pad + hdr_h + c.px(8);
+    c.fill_round_rect(pad as f32, div_y as f32, (c.w - pad * 2) as f32, c.px(1).max(1) as f32, 0.0, tokens::argb(0xFFFFFF, 28));
 
+    let err_h = if ns.save_error.is_some() { c.px(24) } else { 0 };
     if ns.save_error.is_some() {
         c.draw_text(t!("Ошибка сохранения", "Save failed", tw: "儲存失敗"), rect(pad, c.h - pad - err_h + c.px(2), c.w - pad - c.px(66), c.h - pad), c.px(10), 500, pal.danger, LEFT_VCENTER);
         let rr = rect(c.w - pad - c.px(62), c.h - pad - err_h + c.px(2), c.w - pad, c.h - pad);
@@ -77,21 +76,33 @@ pub(crate) fn render_notes(
         hits.push(HitRegion { rect: rr, action: HitAction::NoteRetry });
     }
 
-    let mut y = pad + hdr_h + c.px(6);
-    let row_h = c.px(26);
+    let mut y = div_y + c.px(10);
+    let row_h = c.px(30);
     let icon_w = c.px(22);
-    let max_y = input_r.top - c.px(6);
-    if ns.items.is_empty() && y + row_h <= max_y {
-        c.draw_text(t!("Добавьте задачу ниже", "Add a task below", tw: "在下方新增待辦"), rect(pad, y, c.w - pad, y + row_h), c.px(12), 400, pal.muted, LEFT_VCENTER);
+    let bottom_limit = c.h - pad - err_h;
+    let input_focused = editing == Some(NoteEditTarget::QuickAdd);
+    let list_max_y = if input_focused { bottom_limit - row_h - c.px(4) } else { bottom_limit };
+
+    if ns.items.is_empty() && !input_focused {
+        let empty_r = rect(pad, y, c.w - pad, y + c.px(34));
+        let ev = vis(hits.len());
+        if ev.hover_t > 0.05 || ev.pressed || ev.focused {
+            let a = if ev.pressed { 42 } else { 18u8.saturating_add((ev.hover_t * 18.0).round() as u8) };
+            c.fill_round_rect(empty_r.left as f32, empty_r.top as f32, (empty_r.right - empty_r.left) as f32, (empty_r.bottom - empty_r.top) as f32, c.px(8) as f32, tokens::argb(0xFFFFFF, a));
+        }
+        c.draw_text(t!("Добавить задачу", "Add task", tw: "新增待辦"), rect(empty_r.left + c.px(6), empty_r.top, empty_r.right - c.px(6), empty_r.bottom), c.px(14), 500, if ev.hover_t > 0.2 { pal.accent } else { pal.muted }, LEFT_VCENTER);
+        hits.push(HitRegion { rect: empty_r, action: HitAction::NoteFocusInput });
+        return (hits, empty_r, row_rects);
     }
+
     for item in &ns.items {
-        if y + row_h > max_y { break; }
+        if y + row_h > list_max_y { break; }
         let row_full = rect(pad, y, c.w - pad, y + row_h);
-        let box_sz = c.px(15).max(12);
+        let box_sz = c.px(16).max(12);
         let (bx, by) = (pad, y + (row_h - box_sz) / 2);
-        let edit_r = rect(c.w - pad - icon_w * 2 - c.px(2), y + c.px(2), c.w - pad - icon_w - c.px(2), y + row_h - c.px(2));
-        let del_r = rect(c.w - pad - icon_w, y + c.px(2), c.w - pad, y + row_h - c.px(2));
-        let tr = rect(pad + box_sz + c.px(8), y, edit_r.left - c.px(4), y + row_h);
+        let edit_r = rect(c.w - pad - icon_w * 2 - c.px(2), y + c.px(3), c.w - pad - icon_w - c.px(2), y + row_h - c.px(3));
+        let del_r = rect(c.w - pad - icon_w, y + c.px(3), c.w - pad, y + row_h - c.px(3));
+        let tr = rect(pad + box_sz + c.px(10), y, edit_r.left - c.px(4), y + row_h);
         let row_editing = editing == Some(NoteEditTarget::Item(item.id));
         let row_hov = matches!(hovered_action, Some(HitAction::NoteToggle(id) | HitAction::NoteEdit(id) | HitAction::NoteDelete(id)) if *id == item.id);
 
@@ -107,10 +118,10 @@ pub(crate) fn render_notes(
             c.draw_line(bx as f32 + box_sz as f32 * 0.24, by as f32 + box_sz as f32 * 0.52, bx as f32 + box_sz as f32 * 0.44, by as f32 + box_sz as f32 * 0.72, 2.0, tokens::argb(pal.on_accent, 255));
             c.draw_line(bx as f32 + box_sz as f32 * 0.44, by as f32 + box_sz as f32 * 0.72, bx as f32 + box_sz as f32 * 0.78, by as f32 + box_sz as f32 * 0.28, 2.0, tokens::argb(pal.on_accent, 255));
         } else {
-            c.stroke_round_rect(bx as f32, by as f32, box_sz as f32, box_sz as f32, c.px(4) as f32, 1.5, tokens::argb(pal.muted, 195));
+            c.stroke_round_rect(bx as f32, by as f32, box_sz as f32, box_sz as f32, c.px(4) as f32, 1.5, tokens::argb(pal.muted, 205));
         }
         if !row_editing {
-            c.draw_text(&item.text, tr, c.px(12), 400, if item.done { pal.muted } else { pal.fg }, LEFT_VCENTER);
+            c.draw_text(&item.text, tr, c.px(14), 400, if item.done { pal.muted } else { pal.fg }, LEFT_VCENTER);
         }
         hits.push(HitRegion { rect: rect(pad, y, edit_r.left, y + row_h), action: HitAction::NoteToggle(item.id) });
         row_rects.push((item.id, rect(tr.left, y, del_r.right, y + row_h)));
@@ -132,7 +143,14 @@ pub(crate) fn render_notes(
             c.draw_text("\u{00D7}", del_r, c.px(14), 500, if dv.hover_t > 0.2 { pal.fg } else { pal.muted }, CENTER_VCENTER);
         }
         hits.push(HitRegion { rect: del_r, action: HitAction::NoteDelete(item.id) });
-        y += row_h + c.px(2);
+        y += row_h + c.px(4);
+    }
+
+    let input_top = y.min((bottom_limit - row_h).max(div_y + c.px(10)));
+    let input_r = rect(pad, input_top, c.w - pad, input_top + row_h);
+    if input_focused {
+        c.fill_round_rect(input_r.left as f32, input_r.top as f32, (input_r.right - input_r.left) as f32, (input_r.bottom - input_r.top) as f32, c.px(8) as f32, tokens::argb(EDIT_BG_RGB, 255));
+        c.stroke_round_rect(input_r.left as f32, input_r.top as f32, (input_r.right - input_r.left) as f32, (input_r.bottom - input_r.top) as f32, c.px(8) as f32, c.px(2).max(2) as f32, tokens::argb(pal.accent, 255));
     }
     (hits, input_r, row_rects)
 }

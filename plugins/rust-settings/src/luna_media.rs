@@ -92,6 +92,24 @@ fn lyrics_source_value() -> String {
     lyrics_source_label(lyrics::load_lyrics_source()).into()
 }
 
+/// Display label for the top capsule edge gap (`0` = flush, non-zero = floating `12` DIP).
+pub(crate) fn top_gap_label(gap_dip: u8) -> &'static str {
+    if gap_dip == 0 {
+        t!("Вплотную (0 DIP)", "Flush (0 DIP)", ar: "محاذاة للأعلى (0 DIP)", ja: "上端に密着 (0 DIP)", pt: "Encostado (0 DIP)", zh: "贴齐顶部 (0 DIP)", es: "Pegado arriba (0 DIP)", de: "Bündig oben (0 DIP)", fr: "Collé en haut (0 DIP)", tr: "Üste yapışık (0 DIP)", tw: "貼齊頂部 (0 DIP)", ko: "상단 밀착 (0 DIP)", uk: "Впритул (0 DIP)", pl: "Przy krawędzi (0 DIP)")
+    } else {
+        t!("Плавающие (12 DIP)", "Floating (12 DIP)", ar: "عائم (12 DIP)", ja: "フローティング (12 DIP)", pt: "Flutuante (12 DIP)", zh: "悬浮 (12 DIP)", es: "Flotante (12 DIP)", de: "Schwebend (12 DIP)", fr: "Flottant (12 DIP)", tr: "Yüzen (12 DIP)", tw: "浮動 (12 DIP)", ko: "플로팅 (12 DIP)", uk: "Плаваючі (12 DIP)", pl: "Pływające (12 DIP)")
+    }
+}
+
+/// Alternates top capsule gap between flush (`0` DIP) and floating (`12` DIP).
+pub(crate) fn next_top_gap(cur: u8) -> u8 {
+    if cur == 0 { 12 } else { 0 }
+}
+
+fn top_gap_value() -> String {
+    top_gap_label(media_prefs::load_media_prefs().top_gap_dip).into()
+}
+
 fn trace_on() -> Option<bool> {
     Some(media_prefs::load_media_prefs().trace_enabled)
 }
@@ -134,6 +152,11 @@ pub(super) fn rows(profile: &ln::Profile) -> Vec<Row> {
             lyrics_source_value,
             Op::LunaLyricsSource,
         ),
+        Row::Cycle(
+            t!("Отступ верхних капсул", "Top capsule gap", ar: "مسافة الكبسولات العلوية", ja: "上部カプセルの余白", pt: "Espaço das cápsulas superiores", zh: "顶部胶囊间距", es: "Separación de cápsulas superiores", de: "Abstand der oberen Kapseln", fr: "Marge des capsules supérieures", tr: "Üst kapsül boşluğu", tw: "頂部膠囊間距", ko: "상단 캡슐 여백", uk: "Відступ верхніх капсул", pl: "Odstęp górnych kapsuł").into(),
+            top_gap_value,
+            Op::LunaTopGap,
+        ),
         Row::Hint(
             Box::new(Row::Switch(
                 t!("Трассировка смены треков", "Track-switch trace", ar: "تتبّع تبديل المقاطع", ja: "曲切り替えトレース", pt: "Rastreamento de troca de faixa", zh: "切歌追踪", es: "Registro de cambio de pista", de: "Titelwechsel-Trace", fr: "Trace de changement de piste", tr: "Parça geçiş izleme", tw: "換曲追蹤", ko: "트랙 전환 추적", uk: "Трасування зміни треків", pl: "Śledzenie zmiany utworu").into(),
@@ -150,6 +173,29 @@ fn toggle_trace_in(d: &std::path::Path) -> std::io::Result<bool> {
     prefs.trace_enabled = !prefs.trace_enabled;
     media_prefs::save_media_prefs_in(d, &prefs)?;
     Ok(prefs.trace_enabled)
+}
+
+fn cycle_top_gap_in(d: &std::path::Path) -> std::io::Result<u8> {
+    let mut prefs = media_prefs::load_media_prefs_in(d);
+    prefs.top_gap_dip = next_top_gap(prefs.top_gap_dip);
+    media_prefs::save_media_prefs_in(d, &prefs)?;
+    Ok(prefs.top_gap_dip)
+}
+
+pub(crate) fn cycle_top_gap() {
+    if !ln::enabled() {
+        return;
+    }
+    let res = ln::dir()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "APPDATA"))
+        .and_then(|d| cycle_top_gap_in(&d));
+    match res {
+        Ok(_) => {
+            ln::broadcast_cmd(ln::CMD_MEDIA_PIN_SOURCE);
+            ln::broadcast();
+        }
+        Err(e) => note(tf!("Не удалось сохранить отступ капсул: {}", "Could not save capsule gap: {}", ar: "تعذّر حفظ مسافة الكبسولات: {}", ja: "カプセル余白を保存できませんでした: {}", pt: "Não foi possível salvar o espaço das cápsulas: {}", zh: "无法保存胶囊间距：{}", es: "No se pudo guardar la separación de cápsulas: {}", de: "Kapselabstand konnte nicht gespeichert werden: {}", fr: "Impossible d’enregistrer la marge des capsules : {}", tr: "Kapsül boşluğu kaydedilemedi: {}", tw: "無法儲存膠囊間距：{}", ko: "캡슐 여백을 저장할 수 없습니다: {}", uk: "Не вдалося зберегти відступ капсул: {}", pl: "Nie udało się zapisać odstępu kapsuł: {}", e)),
+    }
 }
 
 pub(crate) fn cycle_media_source() {
@@ -240,16 +286,37 @@ mod tests {
     }
 
     #[test]
+    fn top_gap_label_and_cycle_preserve_other_prefs() {
+        assert_ne!(top_gap_label(0), top_gap_label(12));
+        assert!(top_gap_label(0).contains("0 DIP"));
+        assert!(top_gap_label(12).contains("12 DIP"));
+        assert_eq!(next_top_gap(0), 12);
+        assert_eq!(next_top_gap(12), 0);
+        assert_eq!(next_top_gap(6), 0);
+
+        let d = std::env::temp_dir().join(format!("winrust-settings-luna-gap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let initial = media_prefs::MediaPrefs { pinned_app_id: "ru.yandex.desktop.music".into(), trace_enabled: true, top_gap_dip: 0 };
+        media_prefs::save_media_prefs_in(&d, &initial).unwrap();
+        assert_eq!(cycle_top_gap_in(&d).unwrap(), 12);
+        assert_eq!(media_prefs::load_media_prefs_in(&d), media_prefs::MediaPrefs { pinned_app_id: "ru.yandex.desktop.music".into(), trace_enabled: true, top_gap_dip: 12 });
+        assert_eq!(cycle_top_gap_in(&d).unwrap(), 0);
+        assert_eq!(media_prefs::load_media_prefs_in(&d), initial);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn trace_toggle_flips_and_preserves_pinned_source() {
         let d = std::env::temp_dir().join(format!("winrust-settings-luna-trace-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        let initial = media_prefs::MediaPrefs { pinned_app_id: "Yandex.Music".into(), trace_enabled: false };
+        let initial = media_prefs::MediaPrefs { pinned_app_id: "Yandex.Music".into(), trace_enabled: false, top_gap_dip: 12 };
         media_prefs::save_media_prefs_in(&d, &initial).unwrap();
         assert!(toggle_trace_in(&d).unwrap());
-        assert_eq!(media_prefs::load_media_prefs_in(&d), media_prefs::MediaPrefs { pinned_app_id: "Yandex.Music".into(), trace_enabled: true });
+        assert_eq!(media_prefs::load_media_prefs_in(&d), media_prefs::MediaPrefs { pinned_app_id: "Yandex.Music".into(), trace_enabled: true, top_gap_dip: 12 });
         assert!(!toggle_trace_in(&d).unwrap());
         assert!(!media_prefs::load_media_prefs_in(&d).trace_enabled);
         assert_eq!(media_prefs::load_media_prefs_in(&d).pinned_app_id, "Yandex.Music");
+        assert_eq!(media_prefs::load_media_prefs_in(&d).top_gap_dip, 12);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -258,9 +325,10 @@ mod tests {
         assert!(rows(&ln::Profile::default()).is_empty());
         let on = ln::Profile { enabled: true, ..ln::Profile::default() };
         let r = rows(&on);
-        assert_eq!(r.len(), 3);
+        assert_eq!(r.len(), 4);
         assert!(matches!(&r[0], Row::Cycle(_, _, Op::LunaMediaSource)));
         assert!(matches!(&r[1], Row::Cycle(_, _, Op::LunaLyricsSource)));
-        assert!(matches!(&r[2], Row::Hint(inner, h) if matches!(inner.as_ref(), Row::Switch(_, _, Op::LunaTrace)) && h.contains("trace.csv")));
+        assert!(matches!(&r[2], Row::Cycle(_, _, Op::LunaTopGap)));
+        assert!(matches!(&r[3], Row::Hint(inner, h) if matches!(inner.as_ref(), Row::Switch(_, _, Op::LunaTrace)) && h.contains("trace.csv")));
     }
 }
