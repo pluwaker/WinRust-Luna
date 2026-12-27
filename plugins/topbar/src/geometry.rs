@@ -65,7 +65,7 @@ pub(super) unsafe fn axis_len() -> i32 {
 
 /// Gap under the floating dock.
 pub(super) fn dock_gap() -> i32 {
-    if mac_dock() { sc(4) } else if dock() { sc(8) } else { 0 }
+    if luna::active() && !vert() && !at_top() { luna::dock_gap_px() } else if mac_dock() { sc(4) } else if dock() { sc(8) } else { 0 }
 }
 
 /// Screen x and width of the bar: the whole screen, the dock, or a centered bar sized to its contents.
@@ -163,6 +163,9 @@ pub(super) fn status_sc(v: i32) -> i32 {
 }
 
 pub(super) fn bar_h() -> i32 {
+    if luna::active() && !vert() {
+        return luna::dock_height_px();
+    }
     if mac_dock() {
         return mac::bar_height();
     }

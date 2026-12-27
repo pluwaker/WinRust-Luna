@@ -190,6 +190,7 @@ pub(crate) unsafe fn fs_update(hwnd: HWND) {
     }
     if FULLSCREEN.swap(fs, Relaxed) != fs {
         island::wake(); // hides over a fullscreen app, comes back after it
+        luna::sync_visibility(fs);
         if fs {
             mac::corner_hide(); // at once: the screen's corner is the film's (its "leave full screen" is often there)
             // a menu still open here is on another monitor's bar (flyout_holds_bar): the game does not need that screen

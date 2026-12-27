@@ -251,6 +251,7 @@ pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
             if work_area_drifted() { if may_fix_drift() { fix_work_area_drift(hwnd); } } else { note_work_area_healthy(); }
             if wp == 1 { keep_maximized_clear_of_bar(GetForegroundWindow()); }
             refresh_status();
+            luna::refresh();
             note_front();
             argus::poll(hwnd); // an Argus readings strip is taken over, followed, or given back here
             if widgets::poll() {

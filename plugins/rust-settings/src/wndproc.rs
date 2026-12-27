@@ -66,6 +66,11 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             }
             return 0;
         }
+        if msg == winrust_common::luna::msg() {
+            winrust_common::luna::reload();
+            if luna::sync() { InvalidateRect(hwnd, null(), 0); }
+            return 0;
+        }
         match msg {
             WM_PAINT => {
                 paint(hwnd);

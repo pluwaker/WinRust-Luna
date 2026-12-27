@@ -64,7 +64,7 @@ pub(super) unsafe fn place(hwnd: HWND) {
     // Also with Explorer: it does not always honour the appbar when its own taskbar is hidden (#89).
     let own_work = if vert() { if ab.uEdge == ABE_LEFT { RECT { left: ab.rc.right, top: my, right: mx + cx, bottom: my + cy } } else { RECT { left: mx, top: my, right: ab.rc.left, bottom: my + cy } } } else if at_top() { RECT { left: mx, top: ab.rc.bottom, right: mx + cx, bottom: my + cy } } else { RECT { left: mx, top: my, right: mx + cx, bottom: ab.rc.top } };
     let mon = [mx, my, mr, mb];
-    let own = [own_work.left, own_work.top, own_work.right, own_work.bottom];
+    let own = luna::work_area(mon, !vert() && !at_top(), [own_work.left, own_work.top, own_work.right, own_work.bottom]);
     let eff = tray::appbar::work_for(mon, own);
     let work = RECT { left: eff[0], top: eff[1], right: eff[2], bottom: eff[3] };
     BAR_SCREEN.set(mon);

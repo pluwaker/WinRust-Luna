@@ -94,6 +94,7 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
             watch_desktop(h as isize);
             fences::start_hang_watchdog(h as isize); // dumps the process if the UI thread ever hangs
             fences::load_and_show(h); // the saved fences appear with the desktop
+            luna::sync(h);
             slideshow::start();
             SetTimer(h, 7, 2000, None); // live wallpaper on / off (desk::check_live)
         } else {

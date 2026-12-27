@@ -34,6 +34,7 @@ pub mod install;
 pub mod journal;
 pub mod launch;
 pub mod live_wallpaper;
+pub mod luna;
 pub mod mem;
 pub mod mft;
 pub(crate) mod mft_walk;

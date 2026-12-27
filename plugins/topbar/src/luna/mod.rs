@@ -1,0 +1,159 @@
+//! topbar: Luna M1 integration (active state, dual-edge work-area math, and status capsule lifecycle).
+
+use super::*;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use winrust_common::luna::{layout, tokens};
+
+mod capsule;
+
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+static HIDDEN: AtomicBool = AtomicBool::new(false);
+
+/// Whether the Luna desktop mode is currently active in topbar.
+pub(crate) fn active() -> bool {
+    ACTIVE.load(Relaxed)
+}
+
+/// Effective DPI for the main bar monitor (falls back to 96 when scale is unset).
+pub(crate) fn dpi() -> u32 {
+    dpi_from_scale(display_scale())
+}
+
+fn dpi_from_scale(scale: f32) -> u32 {
+    let d = (scale * 96.0).round();
+    if d.is_finite() && d >= 1.0 { d as u32 } else { 96 }
+}
+
+/// Luna dock height (`tokens::DOCK_H`) scaled to physical pixels at the main bar's DPI.
+pub(crate) fn dock_height_px() -> i32 {
+    layout::dip_to_px(tokens::DOCK_H, dpi())
+}
+
+/// Luna dock bottom gap (`tokens::DOCK_BOTTOM`) scaled to physical pixels at the main bar's DPI.
+pub(crate) fn dock_gap_px() -> i32 {
+    layout::dip_to_px(tokens::DOCK_BOTTOM, dpi())
+}
+
+/// Top work-area strip reserved for Luna's island and status capsule (0 when Luna is off).
+pub(crate) fn top_reserve_px() -> i32 {
+    top_reserve_for(active(), dpi())
+}
+
+pub(crate) fn top_reserve_for(on: bool, dpi: u32) -> i32 {
+    if on { layout::dip_to_px(tokens::TOP_RESERVE, dpi) } else { 0 }
+}
+
+/// Pure work-area transform applying dual-edge reservation only when Luna is on and the bar sits on the bottom edge.
+/// Does not register a second AppBar on the same edge.
+pub(crate) fn dual_edge_work(mon: [i32; 4], bottom_bar: bool, own_work: [i32; 4], top_reserve: i32) -> [i32; 4] {
+    if !bottom_bar || top_reserve <= 0 {
+        return own_work;
+    }
+    let bottom_strip = (mon[3] - own_work[3]).max(0);
+    layout::dual_edge_work_area(mon, top_reserve, bottom_strip)
+}
+
+/// Applies Luna's top reserve to `own_work` for the main bar monitor when active on a horizontal bottom bar.
+pub(crate) fn work_area(mon: [i32; 4], bottom_bar: bool, own_work: [i32; 4]) -> [i32; 4] {
+    dual_edge_work(mon, bottom_bar, own_work, top_reserve_px())
+}
+
+/// Reloads `winrust_common::luna` profile state and creates/updates or destroys the top-right status capsule.
+pub(crate) unsafe fn reload(hwnd: HWND) {
+    i18n::luna::reload();
+    let on = i18n::luna::enabled();
+    ACTIVE.store(on, Relaxed);
+    if !on {
+        HIDDEN.store(false, Relaxed);
+        capsule::destroy();
+        return;
+    }
+    if !hwnd.is_null() {
+        capsule::sync(true, HIDDEN.load(Relaxed));
+    }
+}
+
+/// Shows or hides the Luna status capsule for fullscreen transitions without destroying it.
+pub(crate) unsafe fn sync_visibility(hidden: bool) {
+    HIDDEN.store(hidden, Relaxed);
+    capsule::sync_visibility(active(), hidden);
+}
+
+/// Refreshes the status capsule if Luna is active and any displayed state (time, layout, volume, net, monitor, DPI) changed.
+pub(crate) unsafe fn refresh() {
+    if active() && !HIDDEN.load(Relaxed) {
+        capsule::refresh();
+    }
+}
+
+/// Tears down Luna's top-right status capsule and resets cached state on bar destruction.
+pub(crate) unsafe fn on_destroy() {
+    ACTIVE.store(false, Relaxed);
+    HIDDEN.store(false, Relaxed);
+    capsule::destroy();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MON_1080: [i32; 4] = [0, 0, 1920, 1080];
+
+    #[test]
+    fn dual_edge_work_area_reserves_top_and_bottom_and_rolls_back_when_off() {
+        // Off: legacy bottom strip untouched.
+        let legacy_own = [0, 0, 1920, 1032];
+        assert_eq!(top_reserve_for(false, 96), 0);
+        assert_eq!(dual_edge_work(MON_1080, true, legacy_own, top_reserve_for(false, 96)), legacy_own);
+
+        // On at 100% DPI: dock (58 + 14 = 72) at bottom, TOP_RESERVE (64) at top.
+        let luna_bottom = layout::dip_to_px(tokens::DOCK_H, 96) + layout::dip_to_px(tokens::DOCK_BOTTOM, 96);
+        let luna_own = [0, 0, 1920, MON_1080[3] - luna_bottom];
+        let top_96 = top_reserve_for(true, 96);
+        assert_eq!(top_96, 64);
+        assert_eq!(dual_edge_work(MON_1080, true, luna_own, top_96), [0, 64, 1920, 1008]);
+
+        // On at 125% DPI (120) and 150% DPI (144).
+        let top_120 = top_reserve_for(true, 120);
+        assert_eq!(top_120, 80);
+        let bot_120 = layout::dip_to_px(tokens::DOCK_H, 120) + layout::dip_to_px(tokens::DOCK_BOTTOM, 120);
+        assert_eq!(dual_edge_work(MON_1080, true, [0, 0, 1920, 1080 - bot_120], top_120), [0, 80, 1920, 1080 - bot_120]);
+
+        let top_144 = top_reserve_for(true, 144);
+        assert_eq!(top_144, 96);
+        let bot_144 = layout::dip_to_px(tokens::DOCK_H, 144) + layout::dip_to_px(tokens::DOCK_BOTTOM, 144);
+        assert_eq!(dual_edge_work(MON_1080, true, [0, 0, 1920, 1080 - bot_144], top_144), [0, 96, 1920, 1080 - bot_144]);
+
+        // Toggle back off: top reservation is gone and exact legacy/full rcWork is restored.
+        assert_eq!(dual_edge_work(MON_1080, true, legacy_own, top_reserve_for(false, 96)), legacy_own);
+        assert_eq!(dual_edge_work(MON_1080, true, MON_1080, top_reserve_for(false, 96)), MON_1080);
+    }
+
+    #[test]
+    fn non_bottom_bars_and_negative_monitor_origins_behave_safely() {
+        let top_own = [0, 48, 1920, 1080];
+        assert_eq!(dual_edge_work(MON_1080, false, top_own, top_reserve_for(true, 96)), top_own);
+
+        let left_own = [60, 0, 1920, 1080];
+        assert_eq!(dual_edge_work(MON_1080, false, left_own, top_reserve_for(true, 96)), left_own);
+
+        // Negative secondary monitor keeps exact offsets and clamps without inverting.
+        let neg = [-1920, -100, 0, 980];
+        let neg_own = [-1920, -100, 0, 908];
+        assert_eq!(dual_edge_work(neg, true, neg_own, 64), [-1920, -36, 0, 908]);
+
+        // Tiny monitor never inverts.
+        let tiny = [0, 0, 800, 100];
+        let tiny_res = dual_edge_work(tiny, true, [0, 0, 800, 40], 64);
+        assert!(tiny_res[1] <= tiny_res[3] && tiny_res[1] >= tiny[1] && tiny_res[3] <= tiny[3]);
+    }
+
+    #[test]
+    fn dpi_from_scale_falls_back_cleanly() {
+        assert_eq!(dpi_from_scale(1.0), 96);
+        assert_eq!(dpi_from_scale(1.25), 120);
+        assert_eq!(dpi_from_scale(1.5), 144);
+        assert_eq!(dpi_from_scale(0.0), 96);
+        assert_eq!(dpi_from_scale(f32::NAN), 96);
+    }
+}

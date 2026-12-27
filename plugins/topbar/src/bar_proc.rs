@@ -17,6 +17,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         quiet::reload(); // the notification centre turned "Do not disturb"
         return 0;
     }
+    if msg != 0 && msg == winrust_common::luna::msg() { luna::reload(hwnd); place(hwnd); InvalidateRect(hwnd, null(), 0); return 0; }
     if msg != 0 && msg == i18n::style::bar_settings_msg() {
         bar_settings();
         return 0;
@@ -220,7 +221,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
             reset_drift_gate();
             DISPLAY_AT.set(now_ms());
             barmon::apply(); // the chosen monitor may have come, gone or moved
-            island::update();
+            island::update(); luna::refresh();
             if !apply_main_scale(main_bar_scale()) {
                 second::clear_icons();
             }
@@ -239,7 +240,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         WM_WTSSESSION_CHANGE => session_changed(hwnd, wp as u32),
         0x0218 if on_power_broadcast(hwnd, wp) => return 1, // WM_POWERBROADCAST
         WM_DESTROY => {
-            snapview::stop();
+            snapview::stop(); luna::on_destroy();
             tiler::close(); dim::shutdown(hwnd); outside_click::shutdown(); // the tiled windows go back where they were
             liquid::stop(); shelf::release(); mac::release_unused();
             lang::stop(); desk_icons::reset(); popups::stop_desktop_watch();

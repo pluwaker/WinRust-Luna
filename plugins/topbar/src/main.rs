@@ -78,6 +78,7 @@ mod barmenu; // the bar's right-click menu: which items it has, in what order
 mod arrange; // the Windows 10 arrangements of the menu: cascade, stacked, side by side, and their undo
 mod agent; // Claude Code's hooks, shown in the island
 mod island; // the Dynamic Island: a collapsible pill / notch at the top of the screen
+mod luna; // Luna M1 profile integration and top-right status capsule
 mod thumbs;
 mod fit;
 mod preview_material;

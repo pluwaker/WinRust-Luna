@@ -55,6 +55,7 @@ mod wu;
 mod labels;
 mod live;
 mod look;
+mod luna;
 mod topbar_opts;
 mod startmenu_rows; // Start menu appearance switches on Personalization
 mod rows;
