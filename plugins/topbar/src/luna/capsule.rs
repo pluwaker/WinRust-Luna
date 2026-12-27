@@ -9,7 +9,7 @@ const CLASS: &str = "topbar_luna_status";
 
 #[derive(Clone, PartialEq, Eq)]
 struct SnapKey {
-    mon: [i32; 4], dpi: u32, net: u8, vol_pct: i32, muted: bool, bat_pct: i32, bat_ac: bool, lang: String, unread: usize, quiet: bool, time: String,
+    mon: [i32; 4], dpi: u32, top_gap_dip: u8, net: u8, vol_pct: i32, muted: bool, bat_pct: i32, bat_ac: bool, lang: String, unread: usize, quiet: bool, time: String,
 }
 
 struct CapsuleState {
@@ -142,7 +142,7 @@ unsafe fn read_snap() -> SnapKey {
     let mut t: SYSTEMTIME = zeroed();
     GetLocalTime(&mut t);
     SnapKey {
-        mon: barmon::rect(), dpi: super::dpi(), net: net_code(), vol_pct, muted, bat_pct, bat_ac, lang,
+        mon: barmon::rect(), dpi: super::dpi(), top_gap_dip: media_source::top_gap_dip(), net: net_code(), vol_pct, muted, bat_pct, bat_ac, lang,
         unread: notif_unread(), quiet: quiet::on(), time: format!("{:02}:{:02}", t.wHour, t.wMinute),
     }
 }
@@ -175,7 +175,10 @@ unsafe fn ensure_window() -> HWND {
 unsafe fn render(hwnd: HWND, snap: &SnapKey, hover: Option<Slot>) {
     let vol_text = hit::vol_label(snap.vol_pct, snap.muted);
     let lay = CapsuleLayout::compute(&vol_text, &snap.lang, snap.bat_pct);
-    let rect = layout::status_capsule_rect(snap.mon, snap.dpi, lay.width_dip);
+    let mut rect = layout::status_capsule_rect(snap.mon, snap.dpi, lay.width_dip);
+    let y_off = layout::dip_to_px(snap.top_gap_dip as i32, snap.dpi);
+    rect[1] += y_off;
+    rect[3] += y_off;
     let (w, h) = ((rect[2] - rect[0]).max(2), (rect[3] - rect[1]).max(2));
     let screen = GetDC(null_mut());
     if screen.is_null() { return; }
@@ -188,7 +191,7 @@ unsafe fn render(hwnd: HWND, snap: &SnapKey, hover: Option<Slot>) {
     });
     if dc.is_null() || bits.is_null() { ReleaseDC(null_mut(), screen); return; }
     let data = DrawData {
-        dpi: snap.dpi, net: snap.net, vol_pct: snap.vol_pct, muted: snap.muted, bat_pct: snap.bat_pct,
+        dpi: snap.dpi, top_gap_dip: snap.top_gap_dip, net: snap.net, vol_pct: snap.vol_pct, muted: snap.muted, bat_pct: snap.bat_pct,
         bat_ac: snap.bat_ac, lang: &snap.lang, unread: snap.unread, quiet: snap.quiet, time: &snap.time, vol_text: &vol_text,
     };
     capsule_draw::paint_frame(dc, bits, w, h, &data, &lay, hover, f_text, f_icon);

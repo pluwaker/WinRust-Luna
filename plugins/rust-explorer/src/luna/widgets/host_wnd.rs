@@ -9,7 +9,7 @@ use windows_sys::Win32::{
     UI::{
         Controls::WM_MOUSELEAVE,
         HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
-        Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_CONTROL, VK_SHIFT},
+        Input::KeyboardAndMouse::{GetCapture, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_SHIFT},
         WindowsAndMessaging::*,
     },
 };
@@ -119,13 +119,17 @@ unsafe extern "system" fn widget_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             ClientToScreen(h, &mut pt);
             let Some((id, kind, ..)) = find_info(h) else { return 0; };
             if let Some(cb) = HOST.with_borrow(|st| st.edit.as_ref().and(st.edit_handler)) {
-                if msg != WM_LBUTTONDBLCLK {
-                    let ev = match msg {
-                        WM_LBUTTONDOWN => EditEvent::MouseDown { id, screen_pt: [pt.x, pt.y], local_pt: [lx, ly] },
-                        WM_MOUSEMOVE => EditEvent::MouseMove { id, screen_pt: [pt.x, pt.y], local_pt: [lx, ly] },
-                        _ => EditEvent::MouseUp { id, screen_pt: [pt.x, pt.y], local_pt: [lx, ly] },
-                    };
-                    cb(ev);
+                match msg {
+                    WM_LBUTTONDOWN => {
+                        SetCapture(h);
+                        cb(EditEvent::MouseDown { id, screen_pt: [pt.x, pt.y], local_pt: [lx, ly] });
+                    }
+                    WM_MOUSEMOVE => cb(EditEvent::MouseMove { id, screen_pt: [pt.x, pt.y], local_pt: [lx, ly] }),
+                    WM_LBUTTONUP => {
+                        cb(EditEvent::MouseUp { id, screen_pt: [pt.x, pt.y], local_pt: [lx, ly] });
+                        if GetCapture() == h { let _ = ReleaseCapture(); }
+                    }
+                    _ => {}
                 }
                 return 0;
             }
@@ -151,6 +155,14 @@ unsafe extern "system" fn widget_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             if let Some((id, ..)) = find_info(h) {
                 let delta = ((wp >> 16) & 0xFFFF) as i16 as i32;
                 if on_mouse_wheel(h, &id, delta) { paint_widget(&id); }
+            }
+            0
+        }
+        WM_CAPTURECHANGED => {
+            if lp as HWND != h {
+                if let Some(cb) = HOST.with_borrow(|st| st.edit.as_ref().and(st.edit_handler)) {
+                    cb(EditEvent::CaptureLost);
+                }
             }
             0
         }

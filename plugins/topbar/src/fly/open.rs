@@ -256,6 +256,7 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
         }
         if activate && !quiet {
             force_fg(hw);
+            if k == Kind::Start && crate::luna::active() { SetFocus(hw); start_bar::start_blink(hw); }
         }
         drop(_old);
         if FH.get() != hw || IsWindow(hw) == 0 { return; }

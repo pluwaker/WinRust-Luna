@@ -1,6 +1,7 @@
 //! Cached media source preferences, live GSMTC enumeration, capability guards, and command error tracking (C01, C06).
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, atomic::{AtomicBool, Ordering::Relaxed}};
+use std::time::Duration;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession as Session,
     GlobalSystemMediaTransportControlsSessionManager as Manager,
@@ -38,10 +39,24 @@ fn err_tracker() -> &'static Mutex<ErrorTracker> {
     ERR.get_or_init(|| Mutex::new(ErrorTracker::default()))
 }
 
-/// Invalidates cached `MediaPrefs` (called on `CMD_MEDIA_PIN_SOURCE` and `CMD_RELOAD`).
+fn grace_cache() -> &'static Mutex<media_prefs::GraceWindow> {
+    static GRACE: OnceLock<Mutex<media_prefs::GraceWindow>> = OnceLock::new();
+    GRACE.get_or_init(|| Mutex::new(media_prefs::GraceWindow::default()))
+}
+
+/// Clears the single-shot 1500 ms grace window immediately (on explicit user pin / reload).
+pub(crate) fn clear_grace() {
+    if let Ok(mut g) = grace_cache().lock() { g.clear(); }
+}
+
+/// Invalidates cached `MediaPrefs` and clears grace (called on `CMD_MEDIA_PIN_SOURCE` and `CMD_RELOAD`).
 pub(crate) fn invalidate_prefs() {
     if let Ok(mut g) = prefs_cache().lock() { *g = None; }
+    clear_grace();
 }
+
+/// Returns cached `top_gap_dip` from `MediaPrefs` (0 flush default, 12 floating).
+pub(crate) fn top_gap_dip() -> u8 { prefs().top_gap_dip }
 
 /// Returns cached `MediaPrefs`, loading from disk only when uncached or invalidated.
 pub(crate) fn prefs() -> MediaPrefs {
@@ -62,6 +77,7 @@ pub(crate) fn set_pinned_app_id(app_id: &str) {
     p.pinned_app_id = app_id.trim().to_string();
     let _ = media_prefs::save_media_prefs(&p);
     if let Ok(mut g) = prefs_cache().lock() { *g = Some(p); }
+    clear_grace();
 }
 
 /// Handles `CMD_MEDIA_PIN_SOURCE`: invalidates cached `MediaPrefs` so disk changes from Settings take effect cleanly.
@@ -109,9 +125,59 @@ pub(crate) fn can_exec(cmd: u8, can_prev: bool, can_next: bool, can_play_pause: 
 fn live_status(status: Option<Status>) -> bool { !matches!(status, Some(Status::Closed) | Some(Status::Stopped)) }
 fn status_of(s: &Session) -> Option<Status> { s.GetPlaybackInfo().ok().and_then(|i| i.PlaybackStatus().ok()) }
 
-/// Enumerates live GSMTC sessions and selects the preferred session according to `MediaPrefs` (C01).
-/// Returns `(selected_session, live_sessions, pinned_app_id, pinned_missing)`.
-pub(crate) fn select_session(manager: &Manager, previous: Option<Session>) -> (Option<Session>, Vec<MediaSessionInfo>, String, bool) {
+/// Pure grace-window selection step (A01, A02, A03).
+/// Returns `(selected_index, pinned_missing, hold_prev)`: while `hold_prev` is `true`, callers suppress
+/// flipping to paused sessions (e.g. paused Chrome) until the single-shot 1500 ms grace expires or clears.
+pub(crate) fn select_with_grace(
+    grace: &mut media_prefs::GraceWindow,
+    pinned_app_id: &str,
+    prev_live_id: Option<&str>,
+    sys_idx: Option<usize>,
+    pairs: &[(String, bool)],
+    now_ms: u64,
+) -> (Option<usize>, bool, bool) {
+    let pin = pinned_app_id.trim();
+    let any_playing = pairs.iter().any(|(_, playing)| *playing);
+    let prev_in_live = !grace.prev_app_id.is_empty()
+        && pairs.iter().any(|(id, _)| id.trim().eq_ignore_ascii_case(&grace.prev_app_id));
+    if pin.is_empty() && !any_playing && !grace.prev_app_id.is_empty() && !prev_in_live {
+        if grace.on_lost(now_ms) {
+            return (None, false, true);
+        }
+        grace.clear();
+    }
+    let effective_prev = prev_live_id.or_else(|| (!grace.prev_app_id.is_empty()).then_some(grace.prev_app_id.as_str()));
+    let (sel_idx, pinned_missing) = media_prefs::select_session_index(pin, effective_prev, sys_idx, pairs);
+    if let Some(i) = sel_idx {
+        grace.on_present(&pairs[i].0);
+    } else if !pin.is_empty() {
+        grace.clear();
+    }
+    (sel_idx, pinned_missing, false)
+}
+
+/// Schedules a single delayed re-evaluation when the active grace window expires.
+pub(crate) fn schedule_grace_expiry(notify_hwnd: isize) {
+    static PENDING: AtomicBool = AtomicBool::new(false);
+    if PENDING.swap(true, Relaxed) { return; }
+    let wait_ms = grace_cache().lock().ok()
+        .and_then(|g| g.lost_since_ms)
+        .map_or(media_prefs::GRACE_MS, |start| media_prefs::GRACE_MS.saturating_sub(crate::quick::wall_ms().saturating_sub(start)))
+        .max(20)
+        + 20;
+    let started = crate::shared::spawn(move || {
+        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
+        std::thread::sleep(Duration::from_millis(wait_ms));
+        PENDING.store(false, Relaxed);
+        crate::quick::read_media();
+        crate::island::notify_media(notify_hwnd);
+    });
+    if !started { PENDING.store(false, Relaxed); }
+}
+
+/// Enumerates live GSMTC sessions and selects the preferred session according to `MediaPrefs` and `GraceWindow` (C01, A01-A03).
+/// Returns `(selected_session, live_sessions, pinned_app_id, pinned_missing, hold_grace)`.
+pub(crate) fn select_session_with_grace(manager: &Manager, previous: Option<Session>) -> (Option<Session>, Vec<MediaSessionInfo>, String, bool, bool) {
     let p = prefs();
     let cur_id = manager.GetCurrentSession().ok().filter(|s| live_status(status_of(s))).and_then(|s| s.SourceAppUserModelId().ok().map(|a| a.to_string()));
     let prev_id = previous.filter(|s| live_status(status_of(s))).and_then(|s| s.SourceAppUserModelId().ok().map(|a| a.to_string()));
@@ -131,8 +197,22 @@ pub(crate) fn select_session(manager: &Manager, previous: Option<Session>) -> (O
         }
     }
     let sys_idx = cur_id.as_deref().and_then(|cid| pairs.iter().position(|(id, _)| id.eq_ignore_ascii_case(cid)));
-    let (sel_idx, pinned_missing) = media_prefs::select_session_index(&p.pinned_app_id, prev_id.as_deref(), sys_idx, &pairs);
-    (sel_idx.and_then(|i| live.into_iter().nth(i)), infos, p.pinned_app_id, pinned_missing)
+    let now = crate::quick::wall_ms();
+    let (sel_idx, pinned_missing, hold_grace) = grace_cache().lock().map_or_else(
+        |_| {
+            let (i, m) = media_prefs::select_session_index(&p.pinned_app_id, prev_id.as_deref(), sys_idx, &pairs);
+            (i, m, false)
+        },
+        |mut g| select_with_grace(&mut g, &p.pinned_app_id, prev_id.as_deref(), sys_idx, &pairs, now),
+    );
+    (sel_idx.and_then(|i| live.into_iter().nth(i)), infos, p.pinned_app_id, pinned_missing, hold_grace)
+}
+
+/// Enumerates live GSMTC sessions and selects the preferred session according to `MediaPrefs` (C01).
+/// Returns `(selected_session, live_sessions, pinned_app_id, pinned_missing)`.
+pub(crate) fn select_session(manager: &Manager, previous: Option<Session>) -> (Option<Session>, Vec<MediaSessionInfo>, String, bool) {
+    let (s, infos, pin, missing, _) = select_session_with_grace(manager, previous);
+    (s, infos, pin, missing)
 }
 
 #[cfg(test)]
@@ -175,5 +255,34 @@ mod tests {
         assert_eq!(next_pin(&list, "chrome.exe"), "");
         assert_eq!(next_pin(&list, "missing.exe"), "Yandex.Music");
         assert_eq!(next_pin(&[], "Yandex.Music"), "");
+    }
+
+    #[test]
+    fn grace_window_holds_against_paused_chrome_and_clears_on_pin_or_playing() {
+        let mut g = media_prefs::GraceWindow::default();
+        let ym = vec![("ru.yandex.desktop.music".into(), true), ("chrome.exe".into(), false)];
+        assert_eq!(select_with_grace(&mut g, "", None, Some(1), &ym, 1_000), (Some(0), false, false));
+        // Yandex transiently drops while Chrome is paused -> hold (do not flip to Chrome)
+        let paused_chrome = vec![("chrome.exe".into(), false)];
+        assert_eq!(select_with_grace(&mut g, "", None, Some(0), &paused_chrome, 1_100), (None, false, true));
+        // Duplicate drop does not extend timer past 1_100 + 1_500 = 2_600
+        assert_eq!(select_with_grace(&mut g, "", None, Some(0), &paused_chrome, 2_000), (None, false, true));
+        assert_eq!(g.lost_since_ms, Some(1_100));
+        // Yandex returns before expiry -> clears lost timer and stays on Yandex
+        assert_eq!(select_with_grace(&mut g, "", None, Some(0), &ym, 2_200), (Some(0), false, false));
+        assert_eq!(g.lost_since_ms, None);
+        // Drop again and expire at +1500 ms -> flips cleanly to paused Chrome once
+        assert_eq!(select_with_grace(&mut g, "", None, Some(0), &paused_chrome, 3_000), (None, false, true));
+        assert_eq!(select_with_grace(&mut g, "", None, Some(0), &paused_chrome, 4_500), (Some(0), false, false));
+        assert_eq!(g.prev_app_id, "chrome.exe");
+        // Another session actively playing overrides grace immediately (A03)
+        g.on_present("ru.yandex.desktop.music");
+        let playing_chrome = vec![("chrome.exe".into(), true)];
+        assert_eq!(select_with_grace(&mut g, "", None, Some(0), &playing_chrome, 5_000), (Some(0), false, false));
+        // Explicit pin clears grace immediately (A02)
+        g.on_present("ru.yandex.desktop.music");
+        assert_eq!(select_with_grace(&mut g, "", None, Some(0), &paused_chrome, 6_000), (None, false, true));
+        g.clear();
+        assert_eq!(select_with_grace(&mut g, "chrome.exe", None, Some(0), &paused_chrome, 6_100), (Some(0), false, false));
     }
 }

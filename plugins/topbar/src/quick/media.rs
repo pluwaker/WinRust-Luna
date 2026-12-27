@@ -121,7 +121,14 @@ pub(crate) fn read_media() {
         *SESSION.lock().unwrap() = None;
         return;
     };
-    let (sel, sessions, pinned_app_id, pinned_missing) = crate::luna::media_source::select_session(&mgr, displayed_session());
+    let (sel, sessions, pinned_app_id, pinned_missing, hold_grace) = crate::luna::media_source::select_session_with_grace(&mgr, displayed_session());
+    if hold_grace {
+        let has_track = MEDIA.lock().ok().is_some_and(|g| g.as_ref().is_some_and(|m| !m.track_key.is_empty()));
+        if has_track {
+            crate::luna::media_source::schedule_grace_expiry(crate::island::window_hwnd());
+            return;
+        }
+    }
     let trace_on = crate::luna::media_source::trace_enabled();
     let mut trace_in = crate::luna::media_pub::TraceInput::default();
     let m = sel.and_then(|s| {

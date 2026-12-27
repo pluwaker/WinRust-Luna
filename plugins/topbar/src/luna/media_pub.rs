@@ -2,26 +2,16 @@
 
 use std::sync::{Mutex, OnceLock, atomic::{AtomicU64, Ordering::Relaxed}};
 use std::time::{Duration, Instant};
-use windows::core::Interface;
-use windows::Graphics::Imaging::{BitmapDecoder, BitmapEncoder};
 use windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties as MediaProps;
-use windows::Storage::Streams::{DataReader, IRandomAccessStream, InMemoryRandomAccessStream};
 use winrust_common::luna::{self, assets::is_safe_asset_id, media::{self, MediaSnapshot}, trace::{self, TrackSwitchTrace}};
 
 pub const COALESCE_MS: u64 = 80;
-const MAX_COVER_BYTES: usize = 4 * 1024 * 1024;
+pub const COVER_RETRY_MS: u64 = 800;
 const POS_JUMP_MS: i64 = 1500;
 
 /// Coalesces rapid GSMTC event bursts into a single delayed read while preserving the latest generation.
 #[derive(Debug, Default)]
-pub struct Coalescer {
-    generation: u64,
-    deadline_ms: u64,
-    scheduled: bool,
-    pending_after_run: bool,
-    running: bool,
-    pending_events: u32,
-}
+pub struct Coalescer { generation: u64, deadline_ms: u64, scheduled: bool, pending_after_run: bool, running: bool, pending_events: u32 }
 
 impl Coalescer {
     pub fn trigger(&mut self, now_ms: u64) -> bool {
@@ -55,7 +45,41 @@ impl Coalescer {
     pub fn generation(&self) -> u64 { self.generation }
 }
 
+/// Tracks at most one delayed thumbnail retry per `track_key` (never permanently negative-caching misses).
+#[derive(Debug, Default)]
+pub struct CoverRetry { key: String, scheduled: bool }
+
+impl CoverRetry {
+    pub fn on_miss(&mut self, track_key: &str) -> bool {
+        if track_key.is_empty() || self.key == track_key { return false; }
+        (self.key, self.scheduled) = (track_key.to_string(), true);
+        true
+    }
+    pub fn begin_retry(&mut self, track_key: &str) -> bool {
+        if self.key == track_key && self.scheduled { self.scheduled = false; true } else { false }
+    }
+    pub fn clear_for(&mut self, track_key: &str) {
+        if track_key.is_empty() || self.key == track_key { self.key.clear(); self.scheduled = false; }
+    }
+}
+
+/// Resolves cover cache state without negative-caching empty bytes or bleeding the prior track's cover (C02).
+/// Returns `(cover_file, cache_hit, schedule_retry)`.
+pub fn resolve_cover_step(
+    cache: &mut Option<(String, Vec<u8>)>, retry: &mut CoverRetry, track_key: &str, file: &str,
+    disk_bytes: Option<Vec<u8>>, fetch: impl FnOnce() -> Option<Vec<u8>>,
+) -> (String, bool, bool) {
+    if cache.as_ref().is_some_and(|(k, b)| k == track_key && !b.is_empty()) { return (file.to_string(), true, false); }
+    let disk_hit = disk_bytes.is_some();
+    let bytes = disk_bytes.filter(|b| !b.is_empty()).or_else(|| fetch().filter(|b| !b.is_empty()));
+    match bytes {
+        Some(b) => { *cache = Some((track_key.to_string(), b)); retry.clear_for(track_key); (file.to_string(), disk_hit, false) }
+        None => { *cache = None; (String::new(), false, retry.on_miss(track_key)) }
+    }
+}
+
 /// Decides whether cover art needs to be fetched/decoded from WinRT for `track_key`.
+#[cfg(test)]
 pub fn should_decode_cover(cached_key: Option<&str>, track_key: &str, file_exists: bool) -> bool {
     !track_key.is_empty() && cached_key != Some(track_key) && !file_exists
 }
@@ -81,15 +105,12 @@ pub fn should_broadcast(prev: Option<&MediaSnapshot>, next: &MediaSnapshot) -> b
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct TraceInput {
-    pub(crate) props_us: u64,
-    pub(crate) cover_us: u64,
-    pub(crate) cover_cache_hit: bool,
-}
+pub(crate) struct TraceInput { pub(crate) props_us: u64, pub(crate) cover_us: u64, pub(crate) cover_cache_hit: bool }
 
 fn coalescer() -> &'static Mutex<Coalescer> { static C: OnceLock<Mutex<Coalescer>> = OnceLock::new(); C.get_or_init(|| Mutex::new(Coalescer::default())) }
 fn pending_coalesced() -> &'static AtomicU64 { static N: AtomicU64 = AtomicU64::new(0); &N }
 fn cover_cache() -> &'static Mutex<Option<(String, Vec<u8>)>> { static CACHE: OnceLock<Mutex<Option<(String, Vec<u8>)>>> = OnceLock::new(); CACHE.get_or_init(|| Mutex::new(None)) }
+fn cover_retry() -> &'static Mutex<CoverRetry> { static R: OnceLock<Mutex<CoverRetry>> = OnceLock::new(); R.get_or_init(|| Mutex::new(CoverRetry::default())) }
 fn output_cache() -> &'static Mutex<Option<(String, u64)>> { static OUT: OnceLock<Mutex<Option<(String, u64)>>> = OnceLock::new(); OUT.get_or_init(|| Mutex::new(None)) }
 fn last_snap() -> &'static Mutex<Option<MediaSnapshot>> { static SNAP: OnceLock<Mutex<Option<MediaSnapshot>>> = OnceLock::new(); SNAP.get_or_init(|| Mutex::new(None)) }
 pub(crate) fn invalidate_output_name() { if let Ok(mut g) = output_cache().lock() { *g = None; } }
@@ -114,77 +135,42 @@ pub(crate) fn with_cover_bytes<R>(track_key: &str, f: impl FnOnce(&[u8]) -> R) -
     (k == track_key && !bytes.is_empty()).then(|| f(bytes))
 }
 
-fn is_png(b: &[u8]) -> bool { b.len() >= 8 && &b[0..8] == b"\x89PNG\r\n\x1a\n" }
-fn is_jpeg(b: &[u8]) -> bool { b.len() >= 3 && b[0..3] == [0xFF, 0xD8, 0xFF] }
-
-fn transcode_to_png(src: &IRandomAccessStream) -> Option<Vec<u8>> {
-    let decoder = BitmapDecoder::CreateAsync(src).ok()?.join().ok()?;
-    let bitmap = decoder.GetSoftwareBitmapAsync().ok()?.join().ok()?;
-    let out = InMemoryRandomAccessStream::new().ok()?;
-    let encoder = BitmapEncoder::CreateAsync(BitmapEncoder::PngEncoderId().ok()?, &out).ok()?.join().ok()?;
-    encoder.SetSoftwareBitmap(&bitmap).ok()?;
-    encoder.FlushAsync().ok()?.join().ok()?;
-    let size = out.Size().ok()? as usize;
-    if size == 0 || size > MAX_COVER_BYTES { return None; }
-    let reader = DataReader::CreateDataReader(&out.GetInputStreamAt(0).ok()?).ok()?;
-    let loaded = reader.LoadAsync(size as u32).ok()?.join().ok()? as usize;
-    let mut buf = vec![0u8; loaded];
-    reader.ReadBytes(&mut buf).ok()?;
-    is_png(&buf).then_some(buf)
+fn schedule_cover_retry(track_key: String) {
+    crate::shared::spawn(move || {
+        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
+        std::thread::sleep(Duration::from_millis(COVER_RETRY_MS));
+        if !cover_retry().lock().is_ok_and(|mut r| r.begin_retry(&track_key)) { return; }
+        crate::quick::read_media();
+        crate::island::notify_media(crate::island::window_hwnd());
+    });
 }
 
-fn read_thumbnail_bytes(p: &MediaProps) -> Option<Vec<u8>> {
-    let stream = p.Thumbnail().ok()?.OpenReadAsync().ok()?.join().ok()?;
-    let size = stream.Size().ok()? as usize;
-    if size == 0 || size > MAX_COVER_BYTES { return None; }
-    let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0).ok()?).ok()?;
-    let loaded = reader.LoadAsync(size as u32).ok()?.join().ok()? as usize;
-    let mut buf = vec![0u8; loaded];
-    reader.ReadBytes(&mut buf).ok()?;
-    if is_png(&buf) { return Some(buf); }
-    let _ = stream.Seek(0);
-    stream.cast::<IRandomAccessStream>().ok().and_then(|s| transcode_to_png(&s)).or_else(|| is_jpeg(&buf).then_some(buf))
-}
-
-/// Ensures cover art for `track_key` is cached without re-decoding identical tracks or bleeding an old cover (C02).
+/// Ensures cover art for `track_key` is cached without re-decoding identical tracks, bleeding old covers (C02),
+/// or permanently negative-caching transient missing thumbnails (schedules one 800 ms retry per track).
 pub(crate) fn ensure_cover_traced(track_key: &str, p: &MediaProps, trace_on: bool) -> (String, u64, bool) {
     let t0 = trace_on.then(Instant::now);
     let Some(file) = cover_file_for(track_key) else {
         if let Ok(mut g) = cover_cache().lock() { *g = None; }
+        if let Ok(mut r) = cover_retry().lock() { r.clear_for(""); }
         return (String::new(), 0, false);
     };
-    if let Ok(g) = cover_cache().lock() {
-        if let Some((ref k, ref bytes)) = *g {
-            if k == track_key {
-                let us = t0.map_or(0, |t| t.elapsed().as_micros() as u64);
-                return (if bytes.is_empty() { String::new() } else { file }, us, true);
-            }
-        }
-    }
     let path = media::media_cover_path(&file);
-    let cached_on_disk = path.as_ref().and_then(|p| std::fs::read(p).ok()).filter(|b| !b.is_empty());
-    let disk_hit = cached_on_disk.is_some();
-    let cached_key = cover_cache().lock().ok().and_then(|g| g.as_ref().map(|(k, _)| k.clone()));
-    let bytes = cached_on_disk.or_else(|| {
-        if !should_decode_cover(cached_key.as_deref(), track_key, false) { return None; }
-        let fetched = read_thumbnail_bytes(p)?;
+    let disk = path.as_ref().and_then(|d| std::fs::read(d).ok()).filter(|b| !b.is_empty());
+    let (mut cache, mut retry) = match (cover_cache().lock(), cover_retry().lock()) { (Ok(c), Ok(r)) => (c, r), _ => return (String::new(), 0, false) };
+    let (out, hit, sched) = resolve_cover_step(&mut cache, &mut retry, track_key, &file, disk, || {
+        let fetched = super::media_cover::read_thumbnail_bytes(p)?;
         if let Some(ref dest) = path { let _ = winrust_common::style::write_atomic_bytes(dest, &fetched); }
         Some(fetched)
     });
-    let has_cover = bytes.is_some();
-    // C02: always replace cache with this track's entry (even empty on miss) so the previous cover never bleeds.
-    if let Ok(mut g) = cover_cache().lock() { *g = Some((track_key.to_string(), bytes.unwrap_or_default())); }
-    let us = t0.map_or(0, |t| t.elapsed().as_micros() as u64);
-    (if has_cover { file } else { String::new() }, us, disk_hit)
+    drop((cache, retry));
+    if sched { schedule_cover_retry(track_key.to_string()); }
+    (out, t0.map_or(0, |t| t.elapsed().as_micros() as u64), hit)
 }
 
 /// Ensures cover_file matches `track_key` so an old track's cover can never bleed onto a new track (C02).
 fn sanitize_cover(track_key: &str, cover_file: String) -> String {
     if cover_file.is_empty() { return cover_file; }
-    match cover_file_for(track_key) {
-        Some(expected) if expected == cover_file => cover_file,
-        _ => String::new(),
-    }
+    match cover_file_for(track_key) { Some(expected) if expected == cover_file => cover_file, _ => String::new() }
 }
 
 /// Publishes the current media snapshot atomically and broadcasts `CMD_MEDIA_CHANGED` only on meaningful change.
@@ -216,9 +202,7 @@ pub(crate) fn publish_traced(mut snap: MediaSnapshot, timing: TraceInput) {
 }
 
 /// Publishes an empty stopped snapshot when GSMTC reports no active live session.
-pub(crate) fn publish_stopped(snap: MediaSnapshot) {
-    publish_traced(snap, TraceInput::default());
-}
+pub(crate) fn publish_stopped(snap: MediaSnapshot) { publish_traced(snap, TraceInput::default()); }
 
 /// Schedules a coalesced media read after `COALESCE_MS` (80ms) on at most one worker thread.
 pub(crate) fn schedule_refresh(notify_hwnd: isize) {
@@ -353,5 +337,31 @@ mod tests {
         assert_eq!(stats.cover_hit_pct, 40);
         assert_eq!(sanitize_cover("newkey", "cover_oldkey.png".into()), "", "C02: old cover must never bleed onto new track");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_thumbnail_is_retried_once_and_not_negative_cached() {
+        let mut cache = Some(("old_track".to_string(), vec![1, 2, 3]));
+        let mut retry = CoverRetry::default();
+        // Track A misses initially: old cover cleared (C02), NOT negative-cached, schedules one 800 ms retry.
+        let r1 = resolve_cover_step(&mut cache, &mut retry, "track_a", "cover_track_a.png", None, || None);
+        assert_eq!(r1, (String::new(), false, true));
+        assert!(cache.is_none(), "missing thumbnail must NOT be permanently negative-cached");
+        // Retry fires and thumbnail is now ready: succeeds and caches.
+        assert!(retry.begin_retry("track_a"));
+        let r2 = resolve_cover_step(&mut cache, &mut retry, "track_a", "cover_track_a.png", None, || Some(vec![9, 8, 7]));
+        assert_eq!(r2, ("cover_track_a.png".to_string(), false, false));
+        assert!(cache.as_ref().is_some_and(|(k, b)| k == "track_a" && b == &[9, 8, 7]));
+        // Subsequent call hits cache without fetching.
+        let r3 = resolve_cover_step(&mut cache, &mut retry, "track_a", "cover_track_a.png", None, || panic!("should hit cache"));
+        assert_eq!(r3, ("cover_track_a.png".to_string(), true, false));
+        // Track B misses twice: schedules retry on first miss, NOT endlessly; still not negative-cached so a later event works.
+        assert_eq!(resolve_cover_step(&mut cache, &mut retry, "track_b", "cover_track_b.png", None, || None), (String::new(), false, true));
+        assert_eq!(resolve_cover_step(&mut cache, &mut retry, "track_b", "cover_track_b.png", None, || None), (String::new(), false, false));
+        assert!(cache.is_none());
+        assert!(!retry.begin_retry("track_a"), "stale retry from previous track must be ignored");
+        assert!(retry.begin_retry("track_b"));
+        assert_eq!(resolve_cover_step(&mut cache, &mut retry, "track_b", "cover_track_b.png", None, || None), (String::new(), false, false));
+        assert_eq!(resolve_cover_step(&mut cache, &mut retry, "track_b", "cover_track_b.png", None, || Some(vec![5, 5])), ("cover_track_b.png".to_string(), false, false));
     }
 }

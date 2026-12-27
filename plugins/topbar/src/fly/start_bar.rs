@@ -5,8 +5,74 @@ use super::*;
 use winrust_common::scrollbar::{Bar, Press};
 
 const STRIP_W: i32 = 14; // what takes the press, logical px
+const CARET_TIMER: usize = 9;
 
-thread_local!(static GRAB: Cell<Option<i32>> = const { Cell::new(None) }); // the thumb is held: px below its top
+thread_local! {
+    static GRAB: Cell<Option<i32>> = const { Cell::new(None) }; // the thumb is held: px below its top
+    static BLINK_HW: Cell<isize> = const { Cell::new(0) };
+    static CLEAR_HOT: Cell<bool> = const { Cell::new(false) };
+}
+
+unsafe extern "system" fn caret_tick(hw: HWND, _: u32, _: usize, _: u32) {
+    if IsWindow(hw) != 0 && is_open(Kind::Start) && crate::luna::active() {
+        let rc = r(20, 18, size(Kind::Start).0 - 20, 58);
+        InvalidateRect(hw, &rc, 0);
+    } else {
+        KillTimer(hw, CARET_TIMER);
+        BLINK_HW.set(0);
+    }
+}
+
+pub(super) unsafe fn start_blink(hw: HWND) {
+    ime::reset_blink();
+    BLINK_HW.set(hw as isize);
+    SetTimer(hw, CARET_TIMER, 530, Some(caret_tick));
+}
+
+/// Logical rect `[left, top, right, bottom]` of Luna's Start search clear (`×`) button.
+pub(super) fn luna_clear_rect_dip(w: i32) -> [i32; 4] { [w - 92, 22, w - 62, 54] }
+
+pub(super) fn luna_clear_rect(w: i32) -> RECT {
+    let [l, t, ri, b] = luna_clear_rect_dip(w);
+    r(l, t, ri, b)
+}
+
+pub(super) fn clear_hot() -> bool { CLEAR_HOT.get() }
+
+fn clear_hit(w: i32, query_non_empty: bool, x: i32, y: i32) -> bool {
+    if !query_non_empty { return false; }
+    let rc = luna_clear_rect(w);
+    x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom
+}
+
+pub(super) unsafe fn update_clear_hover(hw: HWND, x: i32, y: i32) {
+    let active = crate::luna::active() && QUERY.with_borrow(|q| !q.is_empty());
+    let next = active && clear_hit(size(Kind::Start).0, true, x, y);
+    if CLEAR_HOT.replace(next) != next {
+        let rc = luna_clear_rect(size(Kind::Start).0);
+        InvalidateRect(hw, &rc, 0);
+    }
+}
+
+pub(super) unsafe fn try_clear_click(hw: HWND, x: i32, y: i32) -> bool {
+    if !crate::luna::active() { return false; }
+    let non_empty = QUERY.with_borrow(|q| !q.is_empty());
+    if !clear_hit(size(Kind::Start).0, non_empty, x, y) { return false; }
+    QUERY.set(String::new());
+    ime::reset_query_caret();
+    ime::reset_blink();
+    QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
+    SCROLL.set(0);
+    SCROLL_Y.set(0);
+    reset_rail_scroll();
+    reset_start_wheel();
+    SEL.set(0);
+    CHOSEN.set(false);
+    CLEAR_HOT.set(false);
+    InvalidateRect(hw, null(), 0);
+    repaint_bar();
+    true
+}
 
 /// The bar and the logical x of its strip's right end. Takes the app list's lock: never call it with that held.
 fn bar() -> Option<(Bar, i32)> {
@@ -108,5 +174,28 @@ pub(super) unsafe fn release(hw: HWND) -> bool {
 
 /// The capture went elsewhere or Start closed: true when the thumb was held.
 pub(super) fn forget() -> bool {
+    let hw = BLINK_HW.replace(0) as HWND;
+    if !hw.is_null() { unsafe { KillTimer(hw, CARET_TIMER); } }
+    CLEAR_HOT.set(false);
     GRAB.take().is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn luna_search_visibility_and_clear_button_bounds() {
+        // Luna keeps Start search visible even when NoStartSearch is set and query is empty (A09).
+        assert!(super::super::start::search_visible_for(true, true, true, false));
+        assert!(!super::super::start::search_visible_for(false, true, true, false));
+        assert!(super::super::start::search_visible_for(false, true, false, false));
+        let [l, t, ri, b] = luna_clear_rect_dip(560);
+        // Clear button sits left of Act::Keyboard (w - 58 = 502) with no overlap and generous click target.
+        assert!(ri <= 560 - 58 && ri - l >= 28 && b - t >= 28);
+        SCALE.set(1.0);
+        assert!(!clear_hit(560, false, (l + ri) / 2, (t + b) / 2));
+        assert!(clear_hit(560, true, (l + ri) / 2, (t + b) / 2));
+        assert!(!clear_hit(560, true, 560 - 40, 38)); // inside Keyboard button, not Clear
+    }
 }

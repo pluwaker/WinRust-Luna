@@ -1,7 +1,7 @@
 //! Pure grid placement & transactional edit-mode engine with undo/redo.
 use super::assets::is_safe_asset_id;
 use super::schema::Profile;
-use super::schema_widget::{Anchor, GRID_ROWS, WidgetInstance, WidgetKind};
+use super::schema_widget::{Anchor, WidgetInstance, WidgetKind};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EditOverlay {
@@ -116,14 +116,13 @@ impl DraftEditor {
 
     pub fn resize(&mut self, id: &str, w: u8, h: u8) -> Result<(), PlaceError> {
         let idx = self.find_idx(id).ok_or(PlaceError::NotFound)?;
-        let mut next = self.draft.widgets[idx].clone();
-        if !next.kind.allowed_sizes().contains(&(w, h)) { return Err(PlaceError::InvalidSize); }
-        next.w = w;
-        next.h = h;
-        if !next.fits_grid() { return Err(PlaceError::OutOfBounds); }
-        if next.visible && self.overlaps_any(&next, idx, None) { return Err(PlaceError::Collision); }
+        let (nc, nr) = super::grid_ops::resize_candidate(&self.draft.widgets, idx, w, h)?;
         self.push_undo();
-        self.draft.widgets[idx] = next;
+        let item = &mut self.draft.widgets[idx];
+        item.col = nc;
+        item.row = nr;
+        item.w = w;
+        item.h = h;
         Ok(())
     }
 
@@ -154,16 +153,33 @@ impl DraftEditor {
     }
 
     fn first_slot(&self, anchor: Anchor, w: u8, h: u8) -> Option<(u8, u8)> {
-        let max_c = anchor.max_cols();
-        if w > max_c || h > GRID_ROWS { return None; }
-        for row in 0..=(GRID_ROWS - h) {
-            for col in 0..=(max_c - w) {
-                let probe = WidgetInstance::new("_", WidgetKind::Photo, anchor, col, row, w, h);
-                let free = self.draft.widgets.iter().all(|o| !o.visible || !probe.overlaps(o));
-                if free { return Some((col, row)); }
-            }
+        super::grid_ops::find_first_slot(&self.draft.widgets, anchor, w, h)
+    }
+
+    /// Restores a hidden widget at its saved slot if free, else places it at the nearest free slot without
+    /// displacing any neighbor (A10).
+    pub fn restore_or_place(&mut self, id: &str) -> Result<(Anchor, u8, u8), PlaceError> {
+        let idx = self.find_idx(id).ok_or(PlaceError::NotFound)?;
+        let cur = self.draft.widgets[idx].clone();
+        if cur.visible { return Ok((cur.anchor, cur.col, cur.row)); }
+        let mut probe = cur.clone();
+        probe.visible = true;
+        if probe.fits_grid() && !self.overlaps_any(&probe, idx, None) {
+            self.push_undo();
+            self.draft.widgets[idx].visible = true;
+            return Ok((cur.anchor, cur.col, cur.row));
         }
-        None
+        let alt = if cur.anchor == Anchor::Left { Anchor::Right } else { Anchor::Left };
+        let (anchor, col, row) = self.first_slot(cur.anchor, cur.w, cur.h).map(|(c, r)| (cur.anchor, c, r))
+            .or_else(|| self.first_slot(alt, cur.w, cur.h).map(|(c, r)| (alt, c, r)))
+            .ok_or(PlaceError::NoSpace)?;
+        self.push_undo();
+        let w = &mut self.draft.widgets[idx];
+        w.anchor = anchor;
+        w.col = col;
+        w.row = row;
+        w.visible = true;
+        Ok((anchor, col, row))
     }
 
     pub fn add_widget(&mut self, kind: WidgetKind, w: u8, h: u8, prefer_anchor: Anchor) -> Result<String, PlaceError> {
@@ -240,8 +256,30 @@ mod tests {
         let mut full = DraftEditor::enter(&luna_profile());
         assert_eq!(full.add_widget(WidgetKind::Month, 1, 1, Anchor::Left), Err(PlaceError::InvalidSize));
         assert_eq!(full.add_widget(WidgetKind::Photo, 1, 1, Anchor::Left), Err(PlaceError::NoSpace));
-        assert_eq!(full.resize("crown", 2, 2), Err(PlaceError::OutOfBounds));
-        assert_eq!(full.resize("wings", 2, 1), Err(PlaceError::OutOfBounds));
+        assert_eq!(full.resize("crown", 2, 2), Err(PlaceError::Collision));
+        assert_eq!(full.resize("wings", 2, 1), Err(PlaceError::Collision));
+    }
+
+    #[test]
+    fn a05_a07_a10_hide_move_smart_edge_resize_and_restore_without_displacing() {
+        let mut ed = DraftEditor::enter(&luna_profile());
+        // A05: hide timer at (2,4), move resources from (2,3) -> (2,4); (2,3) freed.
+        ed.set_visible("timer", false).unwrap();
+        assert_eq!(ed.move_or_swap("resources", Anchor::Left, 2, 4), MoveOutcome::Moved);
+        let res = ed.profile().widgets.iter().find(|w| w.id == "resources").unwrap();
+        assert_eq!((res.col, res.row), (2, 4));
+        // A10: restore hidden timer -> lands at (2,3) without displacing resources at (2,4).
+        assert_eq!(ed.restore_or_place("timer"), Ok((Anchor::Left, 2, 3)));
+        let res = ed.profile().widgets.iter().find(|w| w.id == "resources").unwrap();
+        assert_eq!((res.col, res.row), (2, 4));
+
+        // A07: timer at (2,4) vs notes 2x2 -> Collision; shrink notes to 2x1 at (0,3) -> timer resizes to 2x1 at (1,4).
+        let mut ed2 = DraftEditor::enter(&luna_profile());
+        assert_eq!(ed2.resize("timer", 2, 1), Err(PlaceError::Collision));
+        assert_eq!(ed2.resize("notes", 2, 1), Ok(()));
+        assert_eq!(ed2.resize("timer", 2, 1), Ok(()));
+        let timer = ed2.profile().widgets.iter().find(|w| w.id == "timer").unwrap();
+        assert_eq!((timer.col, timer.row, timer.w, timer.h), (1, 4, 2, 1));
     }
 
     #[test]

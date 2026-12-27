@@ -36,6 +36,9 @@ fn handle_edit_event(ev: EditEvent) {
         EditEvent::KeyDown { vk, ctrl, shift, .. } => {
             let _ = editor::on_key(vk, shift, ctrl);
         }
+        EditEvent::CaptureLost => {
+            editor::on_capture_lost();
+        }
     }
 }
 

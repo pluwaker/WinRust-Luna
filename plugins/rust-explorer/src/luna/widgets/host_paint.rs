@@ -13,6 +13,7 @@ use windows_sys::Win32::{
 use super::{
     super::data::{calendar, media, sysmon, weather},
     host::{HOST, set_active_page, sync},
+    host_counters,
     host_input,
     host_notes::{self, NoteEditTarget},
     host_tip, render_a, render_b, render_lyrics, render_media, render_notes,
@@ -109,6 +110,7 @@ pub(super) unsafe fn paint_widget(id: &str) {
         c.draw_edit_overlay(&pal, sel, sel && ov.forbidden);
     }
     c.commit(hwnd);
+    host_counters::record_painted(id);
     STATE.with_borrow_mut(|s| {
         s.hits.insert(id.to_string(), hits);
         if let Some(ir) = note_input { s.note_input_rects.insert(id.to_string(), ir); }

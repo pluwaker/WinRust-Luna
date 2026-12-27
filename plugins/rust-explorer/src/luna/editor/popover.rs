@@ -20,7 +20,7 @@ const POP_W_DIP: i32 = 224;
 const ROW_H_DIP: i32 = 34;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Action { Size(u8, u8), PickPhoto, CropPhoto, WeatherCity, Hide, Delete }
+enum Action { Size(u8, u8), Move, PickPhoto, CropPhoto, WeatherCity, Hide, Delete }
 struct HitItem { rect: RECT, label: String, active: bool, danger: bool, action: Action }
 struct PopState {
     hwnd: HWND, owner: HWND, widget_id: String, dpi: u32, w: i32, h: i32,
@@ -53,6 +53,7 @@ fn build_items(w: &WidgetInstance, width: i32, dpi: u32) -> (Vec<HitItem>, i32) 
         if !w.asset_id.is_empty() { push_row(t!("Кадрировать…", "Crop photo…", tw: "裁切照片…"), false, Action::CropPhoto); }
     }
     if w.kind == WidgetKind::Forecast { push_row(t!("Город погоды…", "Weather city…", tw: "天氣城市…"), false, Action::WeatherCity); }
+    push_row(t!("Переместить", "Move", tw: "移動"), false, Action::Move);
     push_row(t!("Скрыть", "Hide", tw: "隱藏"), false, Action::Hide);
     push_row(t!("Удалить", "Delete", tw: "刪除"), true, Action::Delete);
     (items, y + pad)
@@ -88,6 +89,7 @@ fn execute_action(owner: HWND, widget_id: &str, action: Action) {
         Action::Size(sw, sh) => if let Some(Err(e)) = session::mutate_draft(|d| d.resize(widget_id, sw, sh)) {
             session::set_error(Some(session::place_error_text(e).into()));
         },
+        Action::Move => session::start_place_mode(widget_id),
         Action::PickPhoto => if let Some(asset_id) = dialogs::pick_and_import_photo(owner) {
             if let Some(Err(e)) = session::mutate_draft(|d| d.set_photo(widget_id, &asset_id, 50, 50, 100)) {
                 session::set_error(Some(session::place_error_text(e).into()));

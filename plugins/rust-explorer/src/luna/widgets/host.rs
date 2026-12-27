@@ -5,7 +5,7 @@ use winrust_common::luna::{Profile, WidgetInstance, WidgetKind, grid::EditOverla
 use windows_sys::Win32::{Foundation::{HWND, SYSTEMTIME}, System::{LibraryLoader::GetModuleHandleW, SystemInformation::GetLocalTime}, UI::WindowsAndMessaging::*};
 use super::{
     super::data::{calendar, media::{self, LyricsStatus}, photo_cache, sysmon, weather},
-    host_paint::paint_widget, host_wnd::{foreground_covers, primary_monitor, register_class}, state::STATE,
+    host_counters, host_paint::paint_widget, host_wnd::{foreground_covers, primary_monitor, register_class}, state::STATE,
 };
 
 pub(super) const CLASS_NAME: &str = "RxLunaWidget";
@@ -22,6 +22,7 @@ pub(crate) enum EditEvent {
     MouseUp { id: String, screen_pt: [i32; 2], local_pt: [i32; 2] },
     RightClick { id: String, screen_pt: [i32; 2] },
     KeyDown { id: String, vk: u32, ctrl: bool, shift: bool },
+    CaptureLost,
 }
 pub(crate) type EditHandler = fn(EditEvent);
 
@@ -147,6 +148,7 @@ pub(crate) fn sync(desktop_hwnd: HWND, profile: &Profile, edit: Option<&EditOver
             gone.into_iter().filter_map(|k| h.wins.remove(&k)).collect()
         });
         for old in remove {
+            host_counters::record_destroyed(&old.inst.id);
             if !old.hwnd.is_null() && IsWindow(old.hwnd) != 0 { KillTimer(old.hwnd, HOST_TIMER_ID); DestroyWindow(old.hwnd); }
         }
         let mut dirty_ids = Vec::new();
@@ -155,19 +157,21 @@ pub(crate) fn sync(desktop_hwnd: HWND, profile: &Profile, edit: Option<&EditOver
             let (rw, rh) = ((r[2] - r[0]).max(1), (r[3] - r[1]).max(1));
             let existing = HOST.with_borrow_mut(|h| {
                 let win = h.wins.get_mut(&inst.id)?;
-                let changed = win.inst != inst || win.rect != r || win.dpi != dpi || prev_edit.as_ref() != edit;
-                win.inst = inst.clone(); win.rect = r; win.dpi = dpi; Some((win.hwnd, changed))
+                let (repaint, move_pos) = host_counters::widget_is_dirty(&win.inst, &inst, win.rect, r, win.dpi, dpi, prev_edit.as_ref(), edit);
+                win.inst = inst.clone(); win.rect = r; win.dpi = dpi; Some((win.hwnd, repaint, move_pos))
             });
-            if let Some((hwnd, changed)) = existing {
-                if changed {
+            if let Some((hwnd, repaint, move_pos)) = existing {
+                if move_pos {
                     SetWindowPos(hwnd, HWND_BOTTOM, r[0], r[1], rw, rh, SWP_NOACTIVATE | if covered { 0 } else { SWP_SHOWWINDOW });
-                    lower_above_desktop(hwnd); dirty_ids.push(inst.id);
+                    lower_above_desktop(hwnd);
                 }
+                if repaint { dirty_ids.push(inst.id); }
             } else {
                 // Notes must NOT carry WS_EX_NOACTIVATE so its owned popup EDIT keeps keyboard focus and caret.
                 let ex = if inst.kind == WidgetKind::Notes { WS_EX_TOOLWINDOW | WS_EX_LAYERED } else { WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED };
                 let hwnd = CreateWindowExW(ex, crate::w(CLASS_NAME).as_ptr(), ptr::null(), WS_POPUP, r[0], r[1], rw, rh, desktop_hwnd, ptr::null_mut(), GetModuleHandleW(ptr::null()), ptr::null());
                 if !hwnd.is_null() {
+                    host_counters::record_created(&inst.id);
                     HOST.with_borrow_mut(|h| { h.wins.insert(inst.id.clone(), WidgetWin { hwnd, inst: inst.clone(), rect: r, dpi }); });
                     if !covered { SetWindowPos(hwnd, HWND_BOTTOM, r[0], r[1], rw, rh, SWP_NOACTIVATE | SWP_SHOWWINDOW); lower_above_desktop(hwnd); }
                     dirty_ids.push(inst.id);
@@ -189,7 +193,7 @@ pub(crate) fn reposition(desktop_hwnd: HWND) {
 pub(crate) fn on_destroy() {
     sysmon::set_visible_count(0);
     let wins: Vec<WidgetWin> = HOST.with_borrow_mut(|h| h.wins.drain().map(|(_, v)| v).collect());
-    unsafe { for w in wins { if !w.hwnd.is_null() && IsWindow(w.hwnd) != 0 { KillTimer(w.hwnd, HOST_TIMER_ID); DestroyWindow(w.hwnd); } } }
+    unsafe { for w in wins { host_counters::record_destroyed(&w.inst.id); if !w.hwnd.is_null() && IsWindow(w.hwnd) != 0 { KillTimer(w.hwnd, HOST_TIMER_ID); DestroyWindow(w.hwnd); } } }
     STATE.with_borrow_mut(|s| { s.flush_due_notes(None); s.hits.clear(); s.note_input_rects.clear(); s.note_row_rects.clear(); });
 }
 
@@ -214,4 +218,17 @@ pub(crate) fn hit_widget_at(screen_pt: [i32; 2]) -> Option<String> {
 pub(crate) fn set_active_page(page: u8) { STATE.with_borrow_mut(|s| s.active_page = page % 2); }
 #[allow(dead_code)] pub(crate) fn is_compact() -> bool { STATE.with_borrow(|s| s.compact) }
 pub(crate) fn reload_weather() { weather::reload_from_disk(); let _ = weather::poll_and_refresh(true); unsafe { repaint_where(|w| w.kind == WidgetKind::Forecast); } }
-pub(crate) fn refresh_photos() { photo_cache::reset(); unsafe { repaint_where(|w| w.kind == WidgetKind::Photo); } }
+pub(crate) fn refresh_photo_asset(asset_id: &str) {
+    if photo_cache::invalidate_asset(asset_id) {
+        HOST.with_borrow(|h| {
+            for (id, w) in &h.wins {
+                if w.inst.kind == WidgetKind::Photo && w.inst.asset_id == asset_id { host_counters::record_photo_decode(id); }
+            }
+        });
+    }
+    unsafe { repaint_where(|w| w.kind == WidgetKind::Photo && w.asset_id == asset_id); }
+}
+pub(crate) fn refresh_photos() {
+    photo_cache::invalidate_all_keeping_old();
+    unsafe { repaint_where(|w| w.kind == WidgetKind::Photo); }
+}

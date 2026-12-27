@@ -1,15 +1,17 @@
-//! Media source preferences, friendly AUMID names, and GSMTC session priority selection (C01).
+//! Media source preferences, friendly AUMID names, GSMTC priority selection (C01), and grace window.
 use std::{io, path::Path};
 
 use crate::style::write_atomic_bytes;
 use super::schema_widget::{escape_val, unescape_val};
 
 const PREFS_FILE: &str = "prefs.txt";
+pub const GRACE_MS: u64 = 1500;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MediaPrefs {
     pub pinned_app_id: String,
     pub trace_enabled: bool,
+    pub top_gap_dip: u8,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -20,12 +22,43 @@ pub struct MediaSessionInfo {
     pub title: String,
 }
 
+/// Single-shot 1500 ms loss grace window so transient WinRT session drops never flicker or re-extend.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GraceWindow {
+    pub prev_app_id: String,
+    pub lost_since_ms: Option<u64>,
+}
+
+impl GraceWindow {
+    pub fn on_present(&mut self, app_id: &str) {
+        self.prev_app_id = app_id.trim().to_string();
+        self.lost_since_ms = None;
+    }
+
+    /// Returns `true` while still inside the single-shot 1500 ms grace period; `false` once expired (clears timer).
+    /// Duplicate loss events do NOT reset `lost_since_ms`.
+    pub fn on_lost(&mut self, now_ms: u64) -> bool {
+        let start = *self.lost_since_ms.get_or_insert(now_ms);
+        if now_ms.saturating_sub(start) < GRACE_MS {
+            true
+        } else {
+            self.lost_since_ms = None;
+            false
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.prev_app_id.clear();
+        self.lost_since_ms = None;
+    }
+}
+
 /// Maps known AUMIDs/executable stems to user-friendly labels without touching browser internals.
 pub fn friendly_source_name(app_id: &str) -> String {
     let raw = app_id.trim();
     if raw.is_empty() { return String::new(); }
     let low = raw.to_ascii_lowercase();
-    if low.contains("yandex.music") || low.contains("yandexmusic") || low.contains("yandex music") {
+    if low.contains("yandex") && low.contains("music") {
         return "Яндекс Музыка".into();
     }
     for (needle, label) in [
@@ -88,6 +121,7 @@ pub fn load_media_prefs_in(d: &Path) -> MediaPrefs {
         match k.trim() {
             "pinned_app_id" => p.pinned_app_id = unescape_val(v.trim()),
             "trace_enabled" => p.trace_enabled = v.trim() == "1" || v.trim() == "true",
+            "top_gap_dip" => p.top_gap_dip = v.trim().parse::<u8>().unwrap_or(0).min(64),
             _ => {}
         }
     }
@@ -96,9 +130,10 @@ pub fn load_media_prefs_in(d: &Path) -> MediaPrefs {
 
 pub fn save_media_prefs_in(d: &Path, prefs: &MediaPrefs) -> io::Result<()> {
     let text = format!(
-        "pinned_app_id={}\ntrace_enabled={}\n",
+        "pinned_app_id={}\ntrace_enabled={}\ntop_gap_dip={}\n",
         escape_val(prefs.pinned_app_id.trim()),
         u8::from(prefs.trace_enabled),
+        prefs.top_gap_dip.min(64),
     );
     write_atomic_bytes(&d.join("media").join(PREFS_FILE), text.as_bytes())
 }
@@ -117,8 +152,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn friendly_names_map_known_players_and_clean_stems() {
+    fn friendly_names_map_known_players_including_ru_yandex_desktop() {
         assert_eq!(friendly_source_name("Yandex.Music"), "Яндекс Музыка");
+        assert_eq!(friendly_source_name("ru.yandex.desktop.music"), "Яндекс Музыка");
         assert_eq!(friendly_source_name("yandexmusic.exe"), "Яндекс Музыка");
         assert_eq!(friendly_source_name("SpotifyAB.SpotifyMusic!Spotify"), "Spotify");
         assert_eq!(friendly_source_name("chrome.exe"), "Chrome");
@@ -129,28 +165,44 @@ mod tests {
     #[test]
     fn c01_session_priority_handles_single_dual_pinned_pause_and_missing() {
         let s = |id: &str, pl: bool| (id.to_string(), pl);
-        // Yandex alone & browser alone
         assert_eq!(select_session_index("", None, Some(0), &[s("Yandex.Music", true)]), (Some(0), false));
         assert_eq!(select_session_index("", None, Some(0), &[s("chrome.exe", false)]), (Some(0), false));
-        // Both together: playing beats paused; system_current wins when both play
         let both = [s("chrome.exe", false), s("Yandex.Music", true)];
         assert_eq!(select_session_index("", Some("chrome.exe"), Some(0), &both), (Some(1), false));
         let both_play = [s("chrome.exe", true), s("Yandex.Music", true)];
         assert_eq!(select_session_index("", None, Some(1), &both_play), (Some(1), false));
-        // Pinned stays bound even when paused while another plays
         assert_eq!(select_session_index("Yandex.Music", None, Some(0), &[s("chrome.exe", true), s("yandex.music", false)]), (Some(1), false));
-        // Previous survives brief pause when nothing plays
         assert_eq!(select_session_index("", Some("Yandex.Music"), Some(0), &[s("chrome.exe", false), s("Yandex.Music", false)]), (Some(1), false));
-        // Pinned disappearing sets pinned_missing = true and falls back gracefully
         assert_eq!(select_session_index("Yandex.Music", None, Some(0), &[s("chrome.exe", true)]), (Some(0), true));
         assert_eq!(select_session_index("Yandex.Music", None, None, &[]), (None, true));
     }
 
     #[test]
-    fn media_prefs_round_trip() {
+    fn grace_window_does_not_extend_on_duplicates_and_clears_on_return_or_pin() {
+        let mut g = GraceWindow::default();
+        g.on_present("ru.yandex.desktop.music");
+        assert_eq!(g.prev_app_id, "ru.yandex.desktop.music");
+        assert!(g.on_lost(1000));
+        assert!(g.on_lost(1500)); // duplicate loss does NOT reset start
+        assert!(g.on_lost(2000));
+        assert_eq!(g.lost_since_ms, Some(1000));
+        assert!(!g.on_lost(2500)); // expires at 1000 + 1500
+        assert_eq!(g.lost_since_ms, None);
+        // Return before expiry clears timer
+        assert!(g.on_lost(5000));
+        g.on_present("ru.yandex.desktop.music");
+        assert_eq!(g.lost_since_ms, None);
+        // Clear on explicit pin
+        assert!(g.on_lost(6000));
+        g.clear();
+        assert!(g.prev_app_id.is_empty() && g.lost_since_ms.is_none());
+    }
+
+    #[test]
+    fn media_prefs_round_trip_with_top_gap_dip() {
         let d = std::env::temp_dir().join(format!("winrust-luna-mprefs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        let p = MediaPrefs { pinned_app_id: "Yandex.Music".into(), trace_enabled: true };
+        let p = MediaPrefs { pinned_app_id: "ru.yandex.desktop.music".into(), trace_enabled: true, top_gap_dip: 12 };
         save_media_prefs_in(&d, &p).unwrap();
         assert_eq!(load_media_prefs_in(&d), p);
         let _ = std::fs::remove_dir_all(&d);

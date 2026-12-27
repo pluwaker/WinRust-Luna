@@ -1,8 +1,51 @@
 //! Pure grid hit-test, drag threshold, layered Esc resolution, and error copy for Luna edit mode.
 use winrust_common::{
-    luna::{Anchor, GRID_ROWS, grid::PlaceError, layout},
+    luna::{Anchor, GRID_ROWS, Profile, WidgetInstance, grid::{DraftEditor, MoveOutcome, PlaceError}, layout},
     t,
 };
+use windows_sys::Win32::Foundation::RECT;
+
+pub(super) fn slot_rect(mon: [i32; 4], dpi: u32, w: &WidgetInstance, anchor: Anchor, col: u8, row: u8) -> RECT {
+    let mut probe = w.clone();
+    probe.anchor = anchor; probe.col = col; probe.row = row;
+    let r = layout::widget_rect_px(mon, dpi, &probe);
+    RECT { left: r[0], top: r[1], right: r[2], bottom: r[3] }
+}
+
+pub(super) fn can_place_at(profile: &Profile, id: &str, anchor: Anchor, col: u8, row: u8) -> bool {
+    let mut probe = DraftEditor::enter(profile);
+    probe.move_or_swap(id, anchor, col, row) != MoveOutcome::Blocked
+}
+
+pub(super) fn place_slots(profile: &Profile, w: &WidgetInstance, mon: [i32; 4], dpi: u32) -> Vec<super::drag_guide::PlaceSlot> {
+    let mut out = Vec::new();
+    for anchor in [Anchor::Left, Anchor::Right] {
+        let max_c = anchor.max_cols();
+        if w.w > max_c || w.h > GRID_ROWS { continue; }
+        for row in 0..=(GRID_ROWS - w.h) {
+            for col in 0..=(max_c - w.w) {
+                if anchor == w.anchor && col == w.col && row == w.row { continue; }
+                let valid = can_place_at(profile, &w.id, anchor, col, row);
+                out.push(super::drag_guide::PlaceSlot { anchor, col, row, rect: slot_rect(mon, dpi, w, anchor, col, row), valid });
+            }
+        }
+    }
+    out
+}
+
+pub(super) fn drag_guide_data(prof: &Profile, id: &str, mon: [i32; 4], dpi: u32, sx: i32, sy: i32, w: u8, h: u8) -> Option<(winrust_common::luna::grid::EditOverlay, windows_sys::Win32::Foundation::RECT, Option<(windows_sys::Win32::Foundation::RECT, bool)>)> {
+    let inst = prof.widgets.iter().find(|x| x.id == id)?;
+    let origin = slot_rect(mon, dpi, inst, inst.anchor, inst.col, inst.row);
+    let slot = hit_grid_slot(mon, dpi, sx, sy, w, h);
+    let preview = slot.map(|(a, c, r)| (slot_rect(mon, dpi, inst, a, c, r), can_place_at(prof, id, a, c, r)));
+    let ov = winrust_common::luna::grid::EditOverlay {
+        selected_id: Some(id.to_string()),
+        drag_preview: slot.map(|(a, c, r)| (a, c, r, w, h)),
+        forbidden: preview.is_none_or(|(_, ok)| !ok),
+        active_page: 0,
+    };
+    Some((ov, origin, preview))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EscAction {

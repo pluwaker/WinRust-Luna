@@ -7,6 +7,7 @@ use winrust_common::luna::{layout, tokens};
 mod capsule;
 mod capsule_draw;
 mod hit;
+mod media_cover;
 pub(crate) mod media_pub;
 pub(crate) mod media_source;
 

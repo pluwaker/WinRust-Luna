@@ -12,14 +12,29 @@ pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32
     let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
     let q = QUERY.with_borrow(|q| q.clone());
     if show_start_search() && RectVisible(dc, &r(0, 0, w, start_top())) != 0 {
-        // Search bar
-        surface(dc, r(20, 20, w - 20, 56), card, sc(36));
+        let luna = crate::luna::active();
+        let (st, sb, rad) = if luna { (18, 58, sc(24)) } else { (20, 56, sc(36)) };
+        // Search bar (40 DIP tall when Luna is active)
+        surface(dc, r(20, st, w - 20, sb), card, rad);
         SelectObject(dc, f_glyph);
-        text(dc, "\u{E721}", r(28, 20, 56, 56), pal().dim, DT_CENTER);
+        text(dc, "\u{E721}", r(28, st, 56, sb), pal().dim, DT_CENTER);
         SelectObject(dc, f_txt);
-        let field = r(64, 20, w - 64, 56);
+        let right_pad = if luna && !q.is_empty() { 96 } else { 64 };
+        let field = r(if luna { 58 } else { 64 }, st, w - right_pad, sb);
         if !ime::paint(dc, &q, field) {
-            text(dc, t!("Введите для поиска", "Type to search apps", ja: "アプリを検索", pt: "Digite para pesquisar apps", zh: "输入以搜索应用", es: "Escribe para buscar aplicaciones", de: "Tippen, um Apps zu suchen", fr: "Saisissez du texte pour rechercher des applications", tr: "Uygulama aramak için yazın", tw: "輸入以搜尋應用程式", uk: "Введіть для пошуку програм", ar: "اكتب للبحث في التطبيقات", pl: "Pisz, aby wyszukać aplikacje"), field, pal().dim, DT_LEFT);
+            let ph = if luna {
+                t!("Найти приложение или команду", "Find an app or command", ar: "ابحث عن تطبيق أو أمر", ja: "アプリまたはコマンドを検索", pt: "Encontrar um app ou comando", zh: "查找应用或命令", es: "Buscar una aplicación o comando", de: "App oder Befehl suchen", fr: "Rechercher une application ou une commande", tr: "Uygulama veya komut bul", tw: "尋找應用程式或命令", uk: "Знайти програму або команду", pl: "Znajdź aplikację lub polecenie")
+            } else {
+                t!("Введите для поиска", "Type to search apps", ja: "アプリを検索", pt: "Digite para pesquisar apps", zh: "输入以搜索应用", es: "Escribe para buscar aplicaciones", de: "Tippen, um Apps zu suchen", fr: "Saisissez du texte pour rechercher des applications", tr: "Uygulama aramak için yazın", tw: "輸入以搜尋應用程式", uk: "Введіть для пошуку програм", ar: "اكتب للبحث في التطبيقات", pl: "Pisz, aby wyszukać aplikacje")
+            };
+            text(dc, ph, field, pal().dim, DT_LEFT);
+        }
+        if luna && !q.is_empty() {
+            let cr = start_bar::luna_clear_rect(w);
+            if start_bar::clear_hot() { fill(dc, cr, mix(card, pal().text, 0.12), sc(14)); }
+            SelectObject(dc, f_small);
+            text(dc, "\u{E711}", cr, if start_bar::clear_hot() { pal().text } else { pal().dim }, DT_CENTER);
+            SelectObject(dc, f_txt);
         }
         let (kr, ka) = (r(w - 58, 24, w - 26, 52), Act::Keyboard);
         g(ka, kr, card, mix(card, pal().text, 0.1), sc(14));
@@ -63,7 +78,12 @@ pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32
             text(dc, t!("Перетащите приложение или файл на кнопку «Пуск», чтобы добавить", "Drag an app or file onto the Start button to add it", ja: "スタート ボタンにアプリやファイルをドラッグして追加します", pt: "Arraste um app ou arquivo para o botão Iniciar para adicionar", zh: "把应用或文件拖到“开始”按钮即可添加", es: "Arrastra una aplicación o un archivo al botón Inicio para agregarlo", de: "Ziehen Sie eine App oder Datei auf die Start-Schaltfläche, um sie hinzuzufügen", fr: "Faites glisser une application ou un fichier sur le bouton Démarrer pour l’ajouter", tr: "Eklemek için bir uygulamayı veya dosyayı Başlat düğmesine sürükleyin", tw: "將應用程式或檔案拖曳到「開始」按鈕即可新增", uk: "Перетягніть програму або файл на кнопку «Пуск», щоб додати", ar: "اسحب تطبيقًا أو ملفًا إلى زر ابدأ لإضافته", pl: "Przeciągnij aplikację lub plik na przycisk Start, aby je dodać"), r(24, vp_top + START_HEADER_H + 30, w - 24, vp_top + START_HEADER_H + 58), pal().dim, DT_LEFT);
             text(dc, t!("Или найдите приложение и добавьте его из меню по правой кнопке", "Or search an app and right-click it → Add to Start", ja: "またはアプリを検索し、右クリックして「スタートに追加」を選びます", pt: "Ou pesquise um app e use o menu do botão direito → Adicionar ao Iniciar", zh: "或者搜索应用，右键点击 → 添加到开始菜单", es: "O busca una aplicación y haz clic derecho → Agregar a Inicio", de: "Oder suchen Sie eine App und klicken Sie mit der rechten Maustaste darauf → Zu Start hinzufügen", fr: "Ou recherchez une application et faites un clic droit dessus → Ajouter à Démarrer", tr: "Ya da uygulamayı ara ve sağ tıkla → Başlat'a ekle", tw: "或搜尋應用程式並按一下右鍵 → 新增至「開始」", uk: "Або знайдіть програму та клацніть її правою кнопкою → Додати до Пуску", ar: "أو ابحث عن تطبيق وانقر عليه بزر الفأرة الأيمن ← إضافة إلى ابدأ", pl: "Albo wyszukaj aplikację i kliknij ją prawym przyciskiem → Dodaj do menu Start"), r(24, vp_top + START_HEADER_H + 58, w - 24, vp_top + START_HEADER_H + 86), pal().dim, DT_LEFT);
         } else {
-            text(dc, t!("Приложения не найдены", "No apps found", ar: "لم يتم العثور على تطبيقات", ja: "アプリが見つかりません", pt: "Nenhum app encontrado", zh: "未找到应用", es: "No se encontraron aplicaciones", de: "Keine Apps gefunden", fr: "Aucune application trouvée", tr: "Uygulama bulunamadı", tw: "找不到應用程式", uk: "Програми не знайдено", pl: "Nie znaleziono aplikacji"), r(24, vp_top, w - 24, vp_top + 40), pal().dim, DT_LEFT);
+            let empty_msg = if crate::luna::active() {
+                t!("Ничего не найдено", "Nothing found", ar: "لم يتم العثور على شيء", ja: "見つかりません", pt: "Nada encontrado", zh: "未找到任何内容", es: "No se encontró nada", de: "Nichts gefunden", fr: "Aucun résultat", tr: "Hiçbir şey bulunamadı", tw: "找不到任何項目", uk: "Нічого не знайдено", pl: "Nic nie znaleziono")
+            } else {
+                t!("Приложения не найдены", "No apps found", ar: "لم يتم العثور على تطبيقات", ja: "アプリが見つかりません", pt: "Nenhum app encontrado", zh: "未找到应用", es: "No se encontraron aplicaciones", de: "Keine Apps gefunden", fr: "Aucune application trouvée", tr: "Uygulama bulunamadı", tw: "找不到應用程式", uk: "Програми не знайдено", pl: "Nie znaleziono aplikacji")
+            };
+            text(dc, empty_msg, r(24, vp_top, w - 24, vp_top + 40), pal().dim, DT_LEFT);
         }
     }
 

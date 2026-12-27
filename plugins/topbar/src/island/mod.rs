@@ -46,6 +46,9 @@ pub(crate) use tick::volume_changed;
 pub(crate) use wnd::wake;
 use wnd::proc;
 
+/// Raw HWND of the Dynamic Island window (0 if not yet created).
+pub(crate) fn window_hwnd() -> isize { HWND_ISL.load(Relaxed) }
+
 const CLASS: &str = "topbar_island";
 const TIMER: usize = 1;
 const SNIP_TIMER: usize = 2; // the screenshot starts once the island is off the screen

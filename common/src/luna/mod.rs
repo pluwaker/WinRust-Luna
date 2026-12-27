@@ -10,7 +10,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, PostMessageW, 
 use crate::style::{self, Corners, Side, Style, write_atomic_bytes};
 
 pub mod assets;
+pub mod backup;
 pub mod grid;
+pub mod grid_ops;
 pub mod layout;
 pub mod lyrics;
 pub mod media;
@@ -52,7 +54,7 @@ pub fn profile_path() -> Option<PathBuf> { dir().map(|d| d.join(PROFILE_FILE)) }
 pub fn backup_path() -> Option<PathBuf> { dir().map(|d| d.join(BACKUP_FILE)) }
 fn saved_profile_path(d: &Path, profile_id: &str) -> PathBuf { d.join("profiles").join(format!("{profile_id}.txt")) }
 
-fn load_in(d: &Path) -> Profile {
+pub(super) fn load_in(d: &Path) -> Profile {
     if let Ok(text) = std::fs::read_to_string(d.join(PROFILE_FILE)) {
         match parse_profile(&text) {
             Ok(p) => return p,
@@ -66,7 +68,7 @@ fn load_in(d: &Path) -> Profile {
         .unwrap_or_default()
 }
 
-fn save_in(d: &Path, p: &Profile) -> io::Result<()> {
+pub(super) fn save_in(d: &Path, p: &Profile) -> io::Result<()> {
     let target = d.join(PROFILE_FILE);
     if let Ok(existing) = std::fs::read_to_string(&target) {
         match parse_profile(&existing) {
@@ -93,7 +95,7 @@ fn cache() -> &'static Mutex<Option<(Profile, Instant)>> {
     CACHE.get_or_init(|| Mutex::new(None))
 }
 
-fn update_cache(p: &Profile) {
+pub(super) fn update_cache(p: &Profile) {
     if let Ok(mut guard) = cache().lock() { *guard = Some((p.clone(), Instant::now())); }
 }
 

@@ -1,5 +1,6 @@
 //! Luna desktop edit-mode session, floating top bar, gallery, popover, and native dialogs.
 pub(crate) mod dialogs;
+mod drag_guide;
 pub(crate) mod gallery;
 mod gallery_draw;
 mod gallery_meta;
@@ -59,6 +60,11 @@ pub(crate) fn on_widget_pointer_move(screen_pt: POINT) {
 #[allow(dead_code)]
 pub(crate) fn on_widget_pointer_up(screen_pt: POINT) {
     session::on_pointer_up(screen_pt);
+}
+
+#[allow(dead_code)]
+pub(crate) fn on_capture_lost() {
+    session::on_capture_lost();
 }
 
 #[allow(dead_code)]

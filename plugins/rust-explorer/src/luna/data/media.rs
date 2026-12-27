@@ -14,9 +14,17 @@ pub(crate) enum LyricsStatus {
     Loading,
     Found { data: LyricsData, from_lrclib: bool },
     NotFound,
+    NetworkError,
 }
 
-struct FetchResult { epoch: u64, track_key: String, data: Option<(LyricsData, String)> }
+#[derive(Debug)]
+enum FetchOutcome {
+    Found(LyricsData, String),
+    NotFound,
+    NetworkError,
+}
+
+struct FetchResult { epoch: u64, track_key: String, outcome: FetchOutcome }
 
 struct MediaRuntime {
     loaded_once: bool,
@@ -50,15 +58,25 @@ fn url_encode(s: &str) -> String {
     out
 }
 
-fn curl_lrclib(title: &str, artist: &str, len_ms: i64) -> Option<(LyricsData, String)> {
+fn classify_http_response(ok: bool, raw: &str) -> FetchOutcome {
+    if !ok { return FetchOutcome::NetworkError; }
+    let Some((body, code_str)) = raw.rsplit_once('\n') else { return FetchOutcome::NetworkError; };
+    let Ok(code) = code_str.trim().parse::<u16>() else { return FetchOutcome::NetworkError; };
+    if code == 404 { return FetchOutcome::NotFound; }
+    if !(200..300).contains(&code) { return FetchOutcome::NetworkError; }
+    parse_lrclib_json(body).map_or(FetchOutcome::NotFound, |(d, r)| FetchOutcome::Found(d, r))
+}
+
+fn curl_lrclib(title: &str, artist: &str, len_ms: i64) -> FetchOutcome {
     let mut url = format!("https://lrclib.net/api/get?track_name={}&artist_name={}", url_encode(title), url_encode(artist));
     if len_ms >= 1_000 { url.push_str(&format!("&duration={}", len_ms / 1_000)); }
     let curl = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join(r"System32\curl.exe");
-    let out = Command::new(curl)
-        .args(["-fsSLg", "--max-redirs", "0", "--max-time", "8", "--proto", "=https", &url])
-        .creation_flags(CREATE_NO_WINDOW).output().ok()?;
-    if !out.status.success() { return None; }
-    parse_lrclib_json(&String::from_utf8(out.stdout).ok()?)
+    let Ok(out) = Command::new(curl)
+        .args(["-sSLg", "--max-redirs", "0", "--max-time", "8", "--proto", "=https", "-w", "\n%{http_code}", &url])
+        .creation_flags(CREATE_NO_WINDOW).output()
+    else { return FetchOutcome::NetworkError; };
+    let Ok(text) = String::from_utf8(out.stdout) else { return FetchOutcome::NetworkError; };
+    classify_http_response(out.status.success(), &text)
 }
 
 pub(crate) fn parse_lrclib_json(payload: &str) -> Option<(LyricsData, String)> {
@@ -101,7 +119,7 @@ fn ensure_lyrics_for_current(s: &mut MediaRuntime) -> bool {
         s.rx = Some(rx);
         let (title, artist, len_ms) = (snap.title, snap.artist, snap.len_ms);
         std::thread::spawn(move || {
-            let _ = tx.send(FetchResult { epoch, track_key: key, data: curl_lrclib(&title, &artist, len_ms) });
+            let _ = tx.send(FetchResult { epoch, track_key: key, outcome: curl_lrclib(&title, &artist, len_ms) });
         });
         return true;
     }
@@ -140,14 +158,17 @@ pub(crate) fn poll_async() -> bool {
             if let Ok(res) = rx.try_recv() {
                 s.rx = None;
                 if res.epoch == s.epoch && res.track_key == s.active_track_key {
-                    match res.data {
-                        Some((data, raw)) => {
+                    match res.outcome {
+                        FetchOutcome::Found(data, raw) => {
                             let _ = lyrics::save_bound_lyrics(&res.track_key, &raw);
                             s.lyrics = LyricsStatus::Found { data, from_lrclib: true };
                         }
-                        None => {
+                        FetchOutcome::NotFound => {
                             s.lrclib_misses.insert(res.track_key);
                             s.lyrics = LyricsStatus::NotFound;
+                        }
+                        FetchOutcome::NetworkError => {
+                            s.lyrics = LyricsStatus::NetworkError;
                         }
                     }
                     changed = true;
@@ -168,7 +189,7 @@ pub(crate) fn set_lyrics_source(src: LyricsSource) {
     STATE.with_borrow_mut(|s| {
         s.source = src;
         if src == LyricsSource::LocalThenLrclib { s.lrclib_misses.clear(); }
-        if matches!(s.lyrics, LyricsStatus::NotFound | LyricsStatus::Idle | LyricsStatus::Loading) {
+        if matches!(s.lyrics, LyricsStatus::NotFound | LyricsStatus::NetworkError | LyricsStatus::Idle | LyricsStatus::Loading) {
             let key = s.active_track_key.clone();
             s.active_track_key.clear();
             let _ = ensure_lyrics_for_current(s);
@@ -226,5 +247,15 @@ mod tests {
         assert!(parse_lrclib_json(r#"{"syncedLyrics":"","plainLyrics":"  "}"#).is_none());
         assert_eq!(format_time_ms(65_000), "1:05");
         assert_eq!(format_time_ms(3_661_000), "1:01:01");
+    }
+
+    #[test]
+    fn a01_a04_classifies_http_404_vs_network_error() {
+        assert!(matches!(classify_http_response(true, r#"{"plainLyrics":"Hi"}"#.to_string().as_str()), FetchOutcome::NetworkError));
+        assert!(matches!(classify_http_response(false, "\n000"), FetchOutcome::NetworkError));
+        assert!(matches!(classify_http_response(true, "server err\n502"), FetchOutcome::NetworkError));
+        assert!(matches!(classify_http_response(true, "missing\n404"), FetchOutcome::NotFound));
+        assert!(matches!(classify_http_response(true, "{\"plainLyrics\":\"\"}\n200"), FetchOutcome::NotFound));
+        assert!(matches!(classify_http_response(true, "{\"plainLyrics\":\"Line\"}\n200"), FetchOutcome::Found(..)));
     }
 }

@@ -9,12 +9,23 @@ thread_local! {
     static QUERY_CARET: Cell<Option<usize>> = const { Cell::new(None) }; // UTF-8 byte offset, None at the end
     static QUERY_ANCHOR: Cell<Option<usize>> = const { Cell::new(None) }; // fixed end of a Shift selection
     static ANCHOR: Cell<Option<(i32, i32, i32)>> = const { Cell::new(None) };
+    static BLINK_T0: Cell<u64> = const { Cell::new(0) };
+}
+
+pub(super) fn reset_blink() {
+    BLINK_T0.set(unsafe { GetTickCount64() });
+}
+
+fn caret_visible() -> bool {
+    if !crate::luna::active() { return true; }
+    unsafe { GetTickCount64() }.saturating_sub(BLINK_T0.get()) / 530 % 2 == 0
 }
 
 pub(super) fn reset() {
     PREEDIT.set(String::new());
     ANCHOR.set(None);
     reset_query_caret();
+    reset_blink();
 }
 
 unsafe fn read(ctx: HIMC, kind: IME_COMPOSITION_STRING) -> Option<String> {
@@ -110,6 +121,7 @@ pub(super) fn query_key(key: u16, shift: bool) -> bool {
             clear_selection();
         }
         set_query_caret(q, next);
+        reset_blink();
         false
     })
 }
@@ -140,6 +152,7 @@ pub(super) fn query_char(c: u32) -> bool {
         }
         if let Some(ch) = char::from_u32(c).filter(|_| c >= 32) {
             insert(q, ch.encode_utf8(&mut [0; 4]));
+            reset_blink();
             return true;
         }
         false
@@ -153,6 +166,7 @@ pub(super) fn query_paste(text: &str) -> bool {
     if clean.is_empty() { return false }
     QUERY.with_borrow_mut(|q| {
         insert(q, &clean);
+        reset_blink();
         true
     })
 }
@@ -176,6 +190,7 @@ fn compose(result: Option<String>, preedit: String, cursor: i32) -> bool {
 pub(super) unsafe fn message(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
     match msg {
         WM_SETFOCUS => {
+            reset_blink();
             // A hidden system caret gives TSF clients the same position we paint.
             CreateCaret(hw, null_mut(), 1, sc(if FLY.get() == Some(Kind::Cal) { 16 } else if crate::start_mac() { 24 } else { 20 }));
             position(hw);
@@ -263,7 +278,9 @@ pub(super) unsafe fn paint(dc: HDC, query: &str, field: RECT) -> bool {
     let cx = x + caret + sc(1);
     let top = field.top + sc(8);
     let bottom = field.bottom - sc(8);
-    fill(dc, RECT { left: cx, top, right: cx + sc(if crate::start_mac() { 2 } else { 1 }).max(1), bottom }, pal().accent, 0);
+    if caret_visible() {
+        fill(dc, RECT { left: cx, top, right: cx + sc(if crate::start_mac() { 2 } else { 1 }).max(1), bottom }, pal().accent, 0);
+    }
     let anchor = (cx, top, bottom);
     if ANCHOR.replace(Some(anchor)) != Some(anchor) { position(FH.get()); }
     len != 0

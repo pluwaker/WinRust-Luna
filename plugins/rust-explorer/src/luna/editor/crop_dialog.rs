@@ -80,14 +80,14 @@ unsafe fn paint_crop(st: &CropState, dc: HDC) {
 fn apply_crop(owner: HWND, id: &str, asset: &str, cx: u8, cy: u8, z: u16) {
     if session::is_active() {
         let _ = session::mutate_draft(|d| d.set_photo(id, asset, cx, cy, z));
-        super::super::widgets::refresh_photos();
+        super::super::widgets::refresh_photo_asset(asset);
         return;
     }
     let mut profile = luna::load();
     if let Some(w) = profile.widgets.iter_mut().find(|w| w.id == id) {
         w.asset_id = asset.into(); w.crop_x = cx; w.crop_y = cy; w.zoom = z.clamp(100, 300);
         match luna::commit_draft(&profile) {
-            Result::Ok(_) => { super::super::widgets::refresh_photos(); if !owner.is_null() { super::super::sync(owner); } }
+            Result::Ok(_) => { super::super::widgets::refresh_photo_asset(asset); if !owner.is_null() { super::super::sync(owner); } }
             Err(e) => crate::warn(owner, &e.to_string()),
         }
     }

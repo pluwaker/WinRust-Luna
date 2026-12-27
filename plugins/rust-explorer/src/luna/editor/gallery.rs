@@ -117,7 +117,7 @@ unsafe extern "system" fn gal_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
             if had_press { ReleaseCapture(); }
             if let Some((restore, kind, (sw, sh))) = clicked {
                 let err = match restore {
-                    Some(id) => session::mutate_draft(|d| d.set_visible(&id, true)).and_then(|r| r.err()).map(|e| session::place_error_text(e).to_string()),
+                    Some(id) => session::mutate_draft(|d| d.restore_or_place(&id)).and_then(|r| r.err()).map(|e| session::place_error_text(e).to_string()),
                     None => session::add_widget(kind, sw, sh).err(),
                 };
                 GAL.with_borrow_mut(|slot| if let Some(st) = slot.as_mut() { st.msg = err; });

@@ -4,18 +4,13 @@ use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
     ptr,
-    sync::{
-        Arc, OnceLock,
-        atomic::{AtomicU64, Ordering::Relaxed},
-        mpsc::{self, Receiver, Sender},
-    },
+    sync::{Arc, OnceLock, mpsc::{self, Receiver, Sender}},
 };
 use winrust_common::luna::assets::{asset_path, crop_source_rect, is_safe_asset_id, validate_dimensions};
 use windows::{
     core::HSTRING,
     Win32::{
-        Foundation::GENERIC_READ,
-        Graphics::Imaging::*,
+        Foundation::GENERIC_READ, Graphics::Imaging::*,
         System::{
             Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, StructuredStorage::{PROPVARIANT, PropVariantClear}},
             Variant::VT_UI2,
@@ -27,45 +22,24 @@ const WORKER_COUNT: usize = 2;
 const MAX_CACHED: usize = 24;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct PhotoKey {
-    pub asset_id: String,
-    pub w: u32,
-    pub h: u32,
-    pub crop_x: u8,
-    pub crop_y: u8,
-    pub zoom: u16,
-}
-
+pub(crate) struct PhotoKey { pub asset_id: String, pub w: u32, pub h: u32, pub crop_x: u8, pub crop_y: u8, pub zoom: u16 }
 #[derive(Clone)]
-pub(crate) struct CachedPhoto {
-    pub w: u32,
-    pub h: u32,
-    /// Premultiplied BGRA pixels (`w * h * 4` bytes).
-    pub bgra: Arc<Vec<u8>>,
-}
-
+pub(crate) struct CachedPhoto { pub w: u32, pub h: u32, pub bgra: Arc<Vec<u8>> }
 #[derive(Clone)]
-pub(crate) enum PhotoStatus {
-    Loading,
-    Ready(CachedPhoto),
-    Failed,
+pub(crate) enum PhotoStatus { Loading, Ready(CachedPhoto), Reloading(CachedPhoto), Failed }
+struct Job { epoch: u64, key: PhotoKey }
+struct Done { epoch: u64, key: PhotoKey, photo: Option<CachedPhoto> }
+struct Pool { tx: Sender<Job>, rx: std::sync::Mutex<Receiver<Done>>, asset_epochs: Arc<std::sync::Mutex<HashMap<String, u64>>> }
+
+fn asset_epoch(map: &std::sync::Mutex<HashMap<String, u64>>, asset_id: &str) -> u64 {
+    map.lock().ok().and_then(|m| m.get(asset_id).copied()).unwrap_or(1)
 }
 
-struct Job {
-    epoch: u64,
-    key: PhotoKey,
-}
-
-struct Done {
-    epoch: u64,
-    key: PhotoKey,
-    photo: Option<CachedPhoto>,
-}
-
-struct Pool {
-    tx: Sender<Job>,
-    rx: std::sync::Mutex<Receiver<Done>>,
-    epoch: Arc<AtomicU64>,
+fn bump_asset_epoch(map: &std::sync::Mutex<HashMap<String, u64>>, asset_id: &str) -> u64 {
+    let Ok(mut m) = map.lock() else { return 1; };
+    let next = m.get(asset_id).copied().unwrap_or(1).wrapping_add(1).max(1);
+    m.insert(asset_id.to_string(), next);
+    next
 }
 
 fn pool() -> &'static Pool {
@@ -74,22 +48,22 @@ fn pool() -> &'static Pool {
         let (job_tx, job_rx) = mpsc::channel::<Job>();
         let (done_tx, done_rx) = mpsc::channel::<Done>();
         let job_rx = Arc::new(std::sync::Mutex::new(job_rx));
-        let epoch = Arc::new(AtomicU64::new(1));
+        let asset_epochs = Arc::new(std::sync::Mutex::new(HashMap::<String, u64>::new()));
         for _ in 0..WORKER_COUNT {
             let rx = Arc::clone(&job_rx);
             let tx = done_tx.clone();
-            let g = Arc::clone(&epoch);
+            let epochs = Arc::clone(&asset_epochs);
             std::thread::spawn(move || {
                 let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
                 while let Some(job) = rx.lock().ok().and_then(|r| r.recv().ok()) {
-                    if job.epoch != g.load(Relaxed) { continue; }
+                    if job.epoch != asset_epoch(&epochs, &job.key.asset_id) { continue; }
                     let photo = decode_photo(&job.key);
-                    if job.epoch != g.load(Relaxed) { continue; }
+                    if job.epoch != asset_epoch(&epochs, &job.key.asset_id) { continue; }
                     let _ = tx.send(Done { epoch: job.epoch, key: job.key, photo });
                 }
             });
         }
-        Pool { tx: job_tx, rx: std::sync::Mutex::new(done_rx), epoch }
+        Pool { tx: job_tx, rx: std::sync::Mutex::new(done_rx), asset_epochs }
     })
 }
 
@@ -178,48 +152,77 @@ fn decode_photo(key: &PhotoKey) -> Option<CachedPhoto> {
     }
 }
 
-/// Returns cached status for `key` and enqueues a background decode on cache miss.
-pub(crate) fn get_or_request(key: PhotoKey) -> PhotoStatus {
+/// Returns cached status for `key` and `(true)` when a new decode job was enqueued.
+pub(crate) fn get_or_request_tracked(key: PhotoKey) -> (PhotoStatus, bool) {
     if !is_safe_asset_id(&key.asset_id) || key.w == 0 || key.h == 0 {
-        return PhotoStatus::Failed;
+        return (PhotoStatus::Failed, false);
     }
-    let existing = CACHE.with_borrow(|c| c.get(&key).cloned());
-    if let Some(st) = existing { return st; }
+    if let Some(st) = CACHE.with_borrow(|c| c.get(&key).cloned()) { return (st, false); }
     CACHE.with_borrow_mut(|c| { c.insert(key.clone(), PhotoStatus::Loading); });
     ORDER.with_borrow_mut(|o| {
         o.push_back(key.clone());
         while o.len() > MAX_CACHED {
-            if let Some(old) = o.pop_front() {
-                CACHE.with_borrow_mut(|c| { c.remove(&old); });
-            }
+            if let Some(old) = o.pop_front() { CACHE.with_borrow_mut(|c| { c.remove(&old); }); }
         }
     });
     let p = pool();
-    let _ = p.tx.send(Job { epoch: p.epoch.load(Relaxed), key });
-    PhotoStatus::Loading
+    let _ = p.tx.send(Job { epoch: asset_epoch(&p.asset_epochs, &key.asset_id), key });
+    (PhotoStatus::Loading, true)
 }
+
+#[allow(dead_code)]
+pub(crate) fn get_or_request(key: PhotoKey) -> PhotoStatus { get_or_request_tracked(key).0 }
 
 /// Drains completed decode jobs from the worker pool and returns keys ready to repaint.
 pub(crate) fn poll_ready() -> Vec<PhotoKey> {
     let p = pool();
-    let cur_epoch = p.epoch.load(Relaxed);
     let mut ready = Vec::new();
     let Ok(rx) = p.rx.lock() else { return ready; };
     while let Ok(done) = rx.try_recv() {
-        if done.epoch != cur_epoch { continue; }
-        let status = match done.photo {
-            Some(pic) => PhotoStatus::Ready(pic),
-            None => PhotoStatus::Failed,
-        };
+        if done.epoch != asset_epoch(&p.asset_epochs, &done.key.asset_id) { continue; }
+        let status = done.photo.map_or(PhotoStatus::Failed, PhotoStatus::Ready);
         CACHE.with_borrow_mut(|c| { c.insert(done.key.clone(), status); });
         ready.push(done.key);
     }
     ready
 }
 
-/// Clears cached bitmaps and bumps generation so in-flight stale decodes are ignored.
-pub(crate) fn reset() {
-    pool().epoch.fetch_add(1, Relaxed);
-    CACHE.with_borrow_mut(|c| c.clear());
-    ORDER.with_borrow_mut(|o| o.clear());
+/// Transitions matching cached entries to `Reloading` (keeping old bitmap visible) and drops non-ready ones.
+pub(crate) fn invalidate_entries(cache: &mut HashMap<PhotoKey, PhotoStatus>, only_asset: Option<&str>) -> Vec<PhotoKey> {
+    let keys: Vec<PhotoKey> = cache.keys()
+        .filter(|k| only_asset.is_none_or(|a| k.asset_id == a))
+        .cloned()
+        .collect();
+    let mut redecode = Vec::new();
+    for k in keys {
+        if let Some(PhotoStatus::Ready(pic) | PhotoStatus::Reloading(pic)) = cache.remove(&k) {
+            cache.insert(k.clone(), PhotoStatus::Reloading(pic));
+            redecode.push(k);
+        }
+    }
+    redecode
+}
+
+/// Invalidates only `asset_id`, keeping its old bitmap displayed while replacement decodes (A08).
+pub(crate) fn invalidate_asset(asset_id: &str) -> bool {
+    if asset_id.is_empty() { return false; }
+    let p = pool();
+    let epoch = bump_asset_epoch(&p.asset_epochs, asset_id);
+    let redecode = CACHE.with_borrow_mut(|c| invalidate_entries(c, Some(asset_id)));
+    let enqueued = !redecode.is_empty();
+    for key in redecode {
+        let _ = p.tx.send(Job { epoch, key });
+    }
+    enqueued
+}
+
+/// Invalidates all cached assets while preserving old bitmaps until replacement decodes finish (A08).
+pub(crate) fn invalidate_all_keeping_old() {
+    let p = pool();
+    let redecode = CACHE.with_borrow_mut(|c| invalidate_entries(c, None));
+    let mut bumped: HashMap<String, u64> = HashMap::new();
+    for key in redecode {
+        let epoch = *bumped.entry(key.asset_id.clone()).or_insert_with(|| bump_asset_epoch(&p.asset_epochs, &key.asset_id));
+        let _ = p.tx.send(Job { epoch, key });
+    }
 }

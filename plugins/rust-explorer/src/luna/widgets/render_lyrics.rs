@@ -95,6 +95,9 @@ pub(crate) fn render_lyrics(
     let top = pad + hdr_h + c.px(10);
     let body_h = (c.h - pad - top).max(24);
     match status {
+        LyricsStatus::Idle => {
+            c.draw_text(t!("Включите музыку…", "Play music…", tw: "播放音樂…"), rect(pad, top, c.w - pad, top + body_h), c.px(12), 400, pal.muted, CENTER_VCENTER);
+        }
         LyricsStatus::Loading => {
             c.draw_text(t!("Поиск текста…", "Searching lyrics…", tw: "搜尋歌詞中…"), rect(pad, top, c.w - pad, top + body_h), c.px(12), 400, pal.muted, CENTER_VCENTER);
         }
@@ -148,7 +151,19 @@ pub(crate) fn render_lyrics(
                 c.draw_text(line, rect(pad, y, c.w - pad, y + line_h), c.px(12), 400, pal.fg, LEFT_VCENTER);
             }
         }
-        _ => {
+        LyricsStatus::NetworkError => {
+            let msg_y = top + body_h / 2 - c.px(28);
+            c.draw_text(t!("Ошибка сети", "Network error", tw: "網路錯誤"), rect(pad, msg_y, c.w - pad, msg_y + c.px(24)), c.px(13), 500, pal.muted, CENTER_VCENTER);
+            let bw = c.px(136).min(c.w - pad * 2);
+            let btn = rect(c.w / 2 - bw / 2, msg_y + c.px(30), c.w / 2 + bw / 2, msg_y + c.px(60));
+            let bv = vis(hits.len());
+            let fill = if bv.pressed { tokens::argb(pal.accent, 200) }
+                else { tokens::argb(pal.accent, 228u8.saturating_add((bv.hover_t * 27.0).round() as u8)) };
+            c.fill_round_rect(btn.left as f32, btn.top as f32, (btn.right - btn.left) as f32, (btn.bottom - btn.top) as f32, c.px(10) as f32, fill);
+            c.draw_text(t!("Добавить LRC…", "Add LRC…", tw: "新增 LRC…"), btn, c.px(11), 600, pal.on_accent, CENTER_VCENTER);
+            hits.push(HitRegion { rect: btn, action: HitAction::LyricsImport });
+        }
+        LyricsStatus::NotFound | LyricsStatus::Found { .. } => {
             let msg_y = top + body_h / 2 - c.px(28);
             c.draw_text(t!("Текст не найден", "Lyrics not found", tw: "找不到歌詞"), rect(pad, msg_y, c.w - pad, msg_y + c.px(24)), c.px(13), 500, pal.muted, CENTER_VCENTER);
             let bw = c.px(136).min(c.w - pad * 2);

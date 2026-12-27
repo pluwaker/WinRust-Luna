@@ -93,18 +93,25 @@ pub(super) fn menu_items_for(w: &WidgetInstance) -> Vec<NormalCmd> {
 pub(crate) fn pick_photo_for_widget(owner: HWND, desktop_hwnd: HWND, widget_id: &str) {
     let Some(asset_id) = photo_picker::pick_and_import(owner) else { return; };
     if session::is_active() {
+        let old_asset = session::find_widget(widget_id).map(|w| w.asset_id).unwrap_or_default();
         if let Some(Err(e)) = session::mutate_draft(|d| d.set_photo(widget_id, &asset_id, 50, 50, 100)) {
             session::set_error(Some(session::place_error_text(e).into()));
         }
-        super::super::widgets::refresh_photos();
+        if !old_asset.is_empty() && old_asset != asset_id { super::super::widgets::refresh_photo_asset(&old_asset); }
+        super::super::widgets::refresh_photo_asset(&asset_id);
         if !desktop_hwnd.is_null() { super::super::sync(desktop_hwnd); }
         return;
     }
     let mut profile = luna::load();
     let Some(w) = profile.widgets.iter_mut().find(|w| w.id == widget_id) else { return; };
-    w.asset_id = asset_id; w.crop_x = 50; w.crop_y = 50; w.zoom = 100;
+    let old_asset = std::mem::replace(&mut w.asset_id, asset_id.clone());
+    w.crop_x = 50; w.crop_y = 50; w.zoom = 100;
     match luna::commit_draft(&profile) {
-        Ok(_) => { super::super::widgets::refresh_photos(); if !desktop_hwnd.is_null() { super::super::sync(desktop_hwnd); } }
+        Ok(_) => {
+            if !old_asset.is_empty() && old_asset != asset_id { super::super::widgets::refresh_photo_asset(&old_asset); }
+            super::super::widgets::refresh_photo_asset(&asset_id);
+            if !desktop_hwnd.is_null() { super::super::sync(desktop_hwnd); }
+        }
         Err(e) => crate::warn(owner, &e.to_string()),
     }
 }

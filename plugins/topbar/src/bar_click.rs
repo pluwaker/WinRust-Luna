@@ -22,6 +22,9 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
                 }
             }
         }
+        SEARCH if left && luna::active() => {
+            fly::toggle_click(fly::Kind::Start);
+        }
         SEARCH if left => {
             // our search (rs-launcher listens for Alt+Space); without it the Start panel's own search
             let exe = std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join(r"rs-search\rs-launcher.exe")).filter(|p| p.is_file());

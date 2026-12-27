@@ -8,15 +8,22 @@ pub(in crate::fly) fn list_y() -> i32 { fav_y() + fav_h() + cap_h() }
 /// Where the favourites row would start: under the store banner, or in its place.
 pub(in crate::fly) fn fav_y() -> i32 { start_top() + if store_on() { 62 } else { 0 } }
 
+#[cfg(test)]
 pub(super) fn search_visible(hide_empty: bool, empty: bool, composing: bool) -> bool {
-    !hide_empty || !empty || composing
+    search_visible_for(false, hide_empty, empty, composing)
+}
+
+pub(in crate::fly) fn search_visible_for(luna: bool, hide_empty: bool, empty: bool, composing: bool) -> bool {
+    luna || !hide_empty || !empty || composing
 }
 
 pub(in crate::fly) fn show_start_search() -> bool {
-    search_visible(opt(Opt::NoStartSearch) != 0, QUERY.with_borrow(|s| s.is_empty()), ime::composing())
+    search_visible_for(crate::luna::active(), opt(Opt::NoStartSearch) != 0, QUERY.with_borrow(|s| s.is_empty()), ime::composing())
 }
 
-pub(in crate::fly) fn start_top() -> i32 { if show_start_search() { 66 } else { 14 } }
+pub(in crate::fly) fn start_top() -> i32 {
+    if !show_start_search() { 14 } else if crate::luna::active() { 70 } else { 66 }
+}
 
 pub(in crate::fly) fn store_on() -> bool {
     if crate::mac() { i18n::style::glass_cfg().store } else { crate::opt(crate::Opt::NoStore) == 0 }

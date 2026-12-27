@@ -23,6 +23,7 @@ unsafe fn power_menu_at(hw: HWND, mut at: POINT, open: impl FnOnce(i32)) {
 pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind, x: i32, y: i32) -> LRESULT {
     match msg {
         WM_MOUSEMOVE => {
+            if k == Kind::Start { start_bar::update_clear_hover(hw, x, y); }
             if start_bar::drag(hw, y) {
                 return 0;
             }
@@ -80,6 +81,10 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
             if OVER.take().is_some() { InvalidateRect(hw, null(), 0); }
         }
         WM_LBUTTONDOWN => {
+            if k == Kind::Start && start_bar::try_clear_click(hw, x, y) {
+                SetFocus(hw);
+                return 0;
+            }
             let hit = act_at(k, x, y);
             if k == Kind::Cal && hit.is_none() && quick_time::dismiss() {
                 InvalidateRect(hw, null(), 0);

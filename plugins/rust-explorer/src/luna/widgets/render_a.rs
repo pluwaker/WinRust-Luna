@@ -4,6 +4,7 @@ use windows_sys::Win32::{Foundation::RECT, Graphics::{Gdi::*, GdiPlus::PointF}};
 
 use super::{
     super::data::{photo_cache::{self, PhotoKey, PhotoStatus}, sysmon},
+    host_counters,
     state::{HitAction, HitRegion, HitVisual, format_remaining_ceil},
     surface::{Canvas, Palette},
 };
@@ -43,8 +44,10 @@ pub(crate) fn render_photo(c: &Canvas, pal: &Palette, w: &WidgetInstance, vis: i
             crop_y: w.crop_y,
             zoom: w.zoom,
         };
-        match photo_cache::get_or_request(key) {
-            PhotoStatus::Ready(pic) => {
+        let (status, enqueued) = photo_cache::get_or_request_tracked(key);
+        if enqueued { host_counters::record_photo_decode(&w.id); }
+        match status {
+            PhotoStatus::Ready(pic) | PhotoStatus::Reloading(pic) => {
                 c.draw_pbgra_rounded(&pic.bgra, pic.w as i32, pic.h as i32, tokens::WIDGET_RADIUS);
                 let stroke = c.px(1).max(1) as f32;
                 c.stroke_round_rect(stroke * 0.5, stroke * 0.5, (c.w as f32 - stroke).max(1.0), (c.h as f32 - stroke).max(1.0), c.px(tokens::WIDGET_RADIUS) as f32, stroke, pal.rim_argb);
