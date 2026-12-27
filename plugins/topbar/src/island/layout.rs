@@ -23,7 +23,7 @@ impl State {
 }
 
 pub(super) fn on() -> bool {
-    crate::opt(Opt::Island) != 0
+    crate::opt(Opt::Island) != 0 || crate::luna::active()
 }
 pub(super) fn notch() -> bool {
     crate::opt(Opt::IslandNotch) != 0
@@ -167,6 +167,7 @@ pub(super) fn target(open: bool, hud: bool, rest: u32, timer: bool, covered: boo
 }
 
 pub(super) fn dims(s: Size, wide: bool, has_media: bool) -> (f32, f32) {
+    if let Some(d) = luna_view::dims(s, wide, has_media) { return d; }
     let (w, h) = match s {
         Size::Hidden => (NUB.0, 2.0),
         Size::Nub => NUB,
@@ -199,7 +200,7 @@ pub(super) fn spring(mut x: f32, mut v: f32, to: f32, dt: f32) -> (f32, f32) {
 
 /// The window's top-left y in screen px: under a bar at the top, else at the screen edge (a notch touches it).
 pub(super) unsafe fn top_y() -> i32 {
-    edge_y() + if notch() { 0 } else { sc(TOP_GAP as i32) }
+    edge_y() + if crate::luna::active() { sc(winrust_common::luna::tokens::SYS_CAP_TOP) } else if notch() { 0 } else { sc(TOP_GAP as i32) }
 }
 
 /// The y the island's zone starts at: the screen's top edge, or the lower edge of a bar that is there.
@@ -212,6 +213,7 @@ pub(super) unsafe fn edge_y() -> i32 {
 /// shows the time left) at the right, in the bottom row with a player and beside the clock without one. Without a player
 /// the date line under the clock (`date_w` px wide, 0 when it is not drawn) opens the month; it stops short of the battery.
 pub(super) fn buttons(w: i32, h: i32, has_media: bool, timer: bool, date_w: i32) -> Vec<(RECT, Btn)> {
+    if crate::luna::active() && has_media { return luna_view::buttons(w, h); }
     let mut v = Vec::with_capacity(9);
     if !has_media && date_w > 0 {
         let cy = h - sc(19);

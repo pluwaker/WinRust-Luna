@@ -126,7 +126,7 @@ pub(super) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
                 }
                 (c, over.is_some() && !s.hover && !s.block, s.hover || s.pinned || asking)
             });
-            set_through(h, !open);
+            set_through(h, !open && !luna_view::pill_hit(over, alert, asking));
             if ST.with_borrow(|s| t.saturating_sub(s.last_watch) >= 80) {
                 ST.with_borrow_mut(|s| s.last_watch = t);
                 watch(t);
@@ -268,6 +268,7 @@ pub(super) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
             SetTimer(host, TIMER, FRAME_MS, None);
             0
         }
+        WM_SETCURSOR => luna_view::set_cursor(h),
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
         _ => DefWindowProcW(h, msg, wp, lp),
     }

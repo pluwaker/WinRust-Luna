@@ -1,0 +1,178 @@
+//! Per-widget layered painting and normal-mode `HitAction` dispatch.
+#![allow(unsafe_op_in_unsafe_fn)]
+use winrust_common::{
+    luna::{self, CMD_MEDIA_NEXT, CMD_MEDIA_OPEN_SOURCE, CMD_MEDIA_PLAY_PAUSE, CMD_MEDIA_PREV, WidgetKind, lyrics::LyricsSource, tokens},
+    t,
+};
+use windows_sys::Win32::{
+    Foundation::{HWND, RECT},
+    Graphics::Gdi::{DT_CENTER, DT_SINGLELINE, DT_VCENTER},
+    UI::WindowsAndMessaging::IsWindow,
+};
+
+use super::{
+    super::data::{calendar, media, sysmon, weather},
+    host::{HOST, set_active_page, sync},
+    host_input,
+    host_notes::{self, NoteEditTarget},
+    host_tip, render_a, render_b, render_lyrics, render_media, render_notes,
+    state::{HitAction, HitRegion, STATE},
+    surface::{Canvas, Palette},
+};
+
+pub(super) unsafe fn find_info(hwnd: HWND) -> Option<(String, WidgetKind, String, u32, String)> {
+    HOST.with_borrow(|h| {
+        let (id, w) = h.wins.iter().find(|(_, w)| w.hwnd == hwnd)?;
+        let pid = h.profile.as_ref().map(|p| p.profile_id.clone()).unwrap_or_default();
+        Some((id.clone(), w.inst.kind, w.inst.content_id.clone(), w.dpi, pid))
+    })
+}
+
+pub(super) unsafe fn paint_widget(id: &str) {
+    let ctx = HOST.with_borrow(|h| {
+        let win = h.wins.get(id)?;
+        let prof = h.profile.as_ref()?;
+        Some((win.hwnd, win.inst.clone(), win.rect, win.dpi, prof.profile_id.clone(), h.edit.clone(), h.hidden_for_fs))
+    });
+    let Some((hwnd, inst, r, dpi, profile_id, edit, hidden)) = ctx else { return; };
+    if hidden || hwnd.is_null() || IsWindow(hwnd) == 0 { return; }
+    let (w, h_px) = ((r[2] - r[0]).max(1), (r[3] - r[1]).max(1));
+    let Some(c) = Canvas::new(w, h_px, dpi) else { return; };
+    let pal = Palette::from_profile(&profile_id);
+    let compact_sw = STATE.with_borrow(|s| if s.compact { Some(1 - (s.active_page % 2)) } else { None });
+    let vis = |idx: usize| host_input::visual_for(id, idx);
+    let mut hits = Vec::new();
+    let mut note_input: Option<RECT> = None;
+    let mut note_rows: Vec<(u64, RECT)> = Vec::new();
+
+    match inst.kind {
+        WidgetKind::Photo => {
+            hits = render_a::render_photo(&c, &pal, &inst, vis);
+            if inst.id == "angel" {
+                if let Some(target_page) = compact_sw {
+                    let sw = RECT { left: w - c.px(66), top: c.px(12), right: w - c.px(12), bottom: c.px(34) };
+                    c.fill_round_rect(sw.left as f32, sw.top as f32, (sw.right - sw.left) as f32, (sw.bottom - sw.top) as f32, c.px(8) as f32, tokens::argb(tokens::CARD_BG, 210));
+                    c.draw_text(t!("Заметки", "Notes", tw: "筆記"), sw, c.px(10), 500, pal.fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    hits.push(HitRegion { rect: sw, action: HitAction::PageSwitch(target_page) });
+                }
+            }
+        }
+        WidgetKind::Notes => {
+            let editing = host_notes::active_target(id);
+            let hov = host_input::hovered_action(id);
+            let (nh, ir, rows) = STATE.with_borrow_mut(|s| {
+                let ns = s.ensure_notes(&inst.content_id);
+                render_notes::render_notes(&c, &pal, &inst, ns, compact_sw, editing, hov.as_ref(), vis)
+            });
+            hits = nh;
+            note_input = Some(ir);
+            note_rows = rows;
+        }
+        WidgetKind::CpuMemory => {
+            render_a::render_cpu_memory(&c, &pal);
+            let snap = sysmon::snapshot();
+            host_tip::set_tooltip(hwnd, &format!("{:.1} / {:.1} GiB", snap.mem_avail_gib, snap.mem_total_gib));
+        }
+        WidgetKind::Timer => hits = STATE.with_borrow_mut(|s| {
+            let t = s.timer_mut(&inst.content_id).clone();
+            render_a::render_timer(&c, &pal, &inst, &t, vis)
+        }),
+        WidgetKind::Month => hits = STATE.with_borrow(|s| render_b::render_month(&c, &pal, &inst, &s.calendar, vis)),
+        WidgetKind::Forecast => hits = render_b::render_forecast(&c, &pal, &inst, vis),
+        WidgetKind::Clock => render_b::render_clock(&c, &pal),
+        WidgetKind::AnalogClock => render_b::render_analog_clock(&c, &pal),
+        WidgetKind::NowPlaying | WidgetKind::RecordPlayer => {
+            let _ = media::poll_async();
+            let snap = media::snapshot();
+            let pos = media::current_pos_ms();
+            let art_px = if inst.kind == WidgetKind::NowPlaying { c.px(56).max(32) } else { c.px(84).max(40) } as u32;
+            let cover = media::current_cover(art_px, art_px);
+            let seek = host_input::seek_override(id);
+            hits = if inst.kind == WidgetKind::NowPlaying {
+                render_media::render_now_playing(&c, &pal, &inst, snap.as_ref(), pos, cover.as_ref(), seek, vis)
+            } else {
+                render_media::render_record_player(&c, &pal, &inst, snap.as_ref(), pos, cover.as_ref(), seek, vis)
+            };
+        }
+        WidgetKind::Lyrics => {
+            let _ = media::poll_async();
+            let snap = media::snapshot();
+            let status = media::lyrics_status();
+            let source = media::lyrics_source();
+            hits = render_lyrics::render_lyrics(&c, &pal, &inst, snap.as_ref(), media::current_pos_ms(), &status, source, vis);
+        }
+    }
+
+    if let Some(ov) = edit.as_ref() {
+        let sel = ov.selected_id.as_deref() == Some(id);
+        c.draw_edit_overlay(&pal, sel, sel && ov.forbidden);
+    }
+    c.commit(hwnd);
+    STATE.with_borrow_mut(|s| {
+        s.hits.insert(id.to_string(), hits);
+        if let Some(ir) = note_input { s.note_input_rects.insert(id.to_string(), ir); }
+        if inst.kind == WidgetKind::Notes { s.note_row_rects.insert(id.to_string(), note_rows); }
+    });
+}
+
+pub(super) unsafe fn handle_hit(hwnd: HWND, id: &str, action: HitAction) {
+    let Some((_, _, cid, dpi, profile_id)) = find_info(hwnd) else { return; };
+    match action {
+        HitAction::NoteToggle(item_id) => { STATE.with_borrow_mut(|s| { s.toggle_note(&cid, item_id); }); paint_widget(id); }
+        HitAction::NoteDelete(item_id) => {
+            if host_notes::active_target(id) == Some(NoteEditTarget::Item(item_id)) { host_notes::close_edit(false); }
+            STATE.with_borrow_mut(|s| { s.delete_note(&cid, item_id); });
+            paint_widget(id);
+        }
+        HitAction::NoteEdit(item_id) => {
+            let row_r = STATE.with_borrow(|s| s.note_row_rects.get(id).and_then(|rows| rows.iter().find(|(i, _)| *i == item_id).map(|(_, r)| *r)));
+            let txt = STATE.with_borrow_mut(|s| s.note_item_text(&cid, item_id));
+            if let (Some(r), Some(t)) = (row_r, txt) {
+                host_notes::open_edit(hwnd, id, &cid, &profile_id, NoteEditTarget::Item(item_id), r, &t, dpi);
+            }
+        }
+        HitAction::NoteFocusInput => {
+            if let Some(ir) = STATE.with_borrow(|s| s.note_input_rects.get(id).copied()) {
+                host_notes::open_edit(hwnd, id, &cid, &profile_id, NoteEditTarget::QuickAdd, ir, "", dpi);
+            }
+        }
+        HitAction::NoteAdd => {
+            if let Some(ir) = STATE.with_borrow(|s| s.note_input_rects.get(id).copied()) {
+                host_notes::on_add_button(hwnd, id, &cid, &profile_id, ir, dpi);
+            }
+        }
+        HitAction::NoteRetry => { STATE.with_borrow_mut(|s| { s.flush_due_notes(Some(if cid.is_empty() { "notes-main" } else { &cid })); }); paint_widget(id); }
+        HitAction::TimerToggle => { STATE.with_borrow_mut(|s| s.timer_toggle(&cid)); paint_widget(id); }
+        HitAction::TimerReset => { STATE.with_borrow_mut(|s| s.timer_reset(&cid)); paint_widget(id); }
+        HitAction::TimerRepeat => { STATE.with_borrow_mut(|s| s.timer_repeat(&cid)); paint_widget(id); }
+        HitAction::TimerPreset(secs) => { STATE.with_borrow_mut(|s| s.timer_set_preset(&cid, secs)); paint_widget(id); }
+        HitAction::CalPrev => { STATE.with_borrow_mut(|s| { s.calendar.viewed = calendar::step_month(s.calendar.viewed.0, s.calendar.viewed.1, -1); }); paint_widget(id); }
+        HitAction::CalNext => { STATE.with_borrow_mut(|s| { s.calendar.viewed = calendar::step_month(s.calendar.viewed.0, s.calendar.viewed.1, 1); }); paint_widget(id); }
+        HitAction::CalHome => { STATE.with_borrow_mut(|s| { let t = s.calendar.last_today; s.calendar.viewed = (t.0, t.1); }); paint_widget(id); }
+        HitAction::WeatherSetup => { if let Some(cb) = HOST.with_borrow(|h| h.weather_setup) { cb(hwnd); } }
+        HitAction::WeatherRetry => { let _ = weather::poll_and_refresh(true); paint_widget(id); }
+        HitAction::PhotoPick => { if let Some(cb) = HOST.with_borrow(|h| h.photo_pick) { cb(hwnd, id); } }
+        HitAction::MediaPrev => luna::broadcast_cmd(CMD_MEDIA_PREV),
+        HitAction::MediaPlayPause => luna::broadcast_cmd(CMD_MEDIA_PLAY_PAUSE),
+        HitAction::MediaNext => luna::broadcast_cmd(CMD_MEDIA_NEXT),
+        HitAction::MediaOpenSource => luna::broadcast_cmd(CMD_MEDIA_OPEN_SOURCE),
+        HitAction::MediaSeek => {}
+        HitAction::LyricsImport => {
+            let key = media::active_track_key();
+            if let Some(cb) = HOST.with_borrow(|h| h.lyrics_import) { cb(hwnd, &key); }
+        }
+        HitAction::LyricsSourceToggle => {
+            let next = match media::lyrics_source() {
+                LyricsSource::LocalOnly => LyricsSource::LocalThenLrclib,
+                LyricsSource::LocalThenLrclib => LyricsSource::LocalOnly,
+            };
+            media::set_lyrics_source(next);
+            paint_widget(id);
+        }
+        HitAction::PageSwitch(page) => {
+            set_active_page(page);
+            let snapshot = HOST.with_borrow(|h| h.profile.clone().map(|p| (h.desktop_hwnd, p, h.edit.clone())));
+            if let Some((desk, prof, ed)) = snapshot { sync(desk, &prof, ed.as_ref()); }
+        }
+    }
+}

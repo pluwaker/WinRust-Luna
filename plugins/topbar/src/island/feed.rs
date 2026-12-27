@@ -46,13 +46,21 @@ pub(crate) unsafe fn update() {
     SetTimer(h, TIMER, FRAME_MS, None); // step() fades it in or out and slows the timer when it rests
 }
 
+/// Notifies the island window on the UI thread that fresh media state was read.
+pub(crate) fn notify_media(hwnd: isize) {
+    let h = hwnd as HWND;
+    if !h.is_null() {
+        unsafe { PostMessageW(h, WM_MEDIA, 0, 0) };
+    }
+}
+
 /// Reads the media session on a worker thread (WinRT calls wait); one at a time.
 pub(super) fn poll_media() {
     crate::shared::spawn_one(&POLLING, crate::quick::read_media);
 }
 
-/// Windows' media events: a new track, play / pause, or another player taking over are read and shown at once
-/// (the poll alone showed them up to a second and a half late). The handlers run on WinRT's threads.
+/// Windows' media events: a new track, play / pause, timeline seeks, or another player taking over are coalesced
+/// (80 ms window) and read once. The handlers run on WinRT's threads.
 pub(super) fn watch_media() {
     static WATCHING: AtomicBool = AtomicBool::new(false);
     if WATCHING.swap(true, Relaxed) {
@@ -69,19 +77,16 @@ pub(super) fn watch_media() {
             return; // the poll still works
         };
         fn refresh() {
-            crate::quick::read_media();
-            let h = HWND_ISL.load(Relaxed) as HWND;
-            if !h.is_null() {
-                unsafe { PostMessageW(h, WM_MEDIA, 0, 0) };
-            }
+            crate::luna::media_pub::schedule_refresh(HWND_ISL.load(Relaxed));
         }
-        // the session whose events we hear, with its two tokens; swapped when another player becomes current
-        static CUR: std::sync::Mutex<Option<(Session, i64, i64)>> = std::sync::Mutex::new(None);
+        // the session whose events we hear, with its three tokens; swapped when another player becomes current
+        static CUR: std::sync::Mutex<Option<(Session, i64, i64, i64)>> = std::sync::Mutex::new(None);
         fn hook(m: &Manager) {
             let mut cur = CUR.lock().unwrap();
-            if let Some((old, a, b)) = cur.take() {
+            if let Some((old, a, b, c)) = cur.take() {
                 let _ = old.RemoveMediaPropertiesChanged(a);
                 let _ = old.RemovePlaybackInfoChanged(b);
+                let _ = old.RemoveTimelinePropertiesChanged(c);
             }
             if let Some(s) = crate::quick::preferred_session(m) {
                 let a = s.MediaPropertiesChanged(&TypedEventHandler::new(|_, _| {
@@ -92,7 +97,11 @@ pub(super) fn watch_media() {
                     refresh();
                     Ok(())
                 }));
-                *cur = Some((s, a.unwrap_or(0), b.unwrap_or(0)));
+                let c = s.TimelinePropertiesChanged(&TypedEventHandler::new(|_, _| {
+                    refresh();
+                    Ok(())
+                }));
+                *cur = Some((s, a.unwrap_or(0), b.unwrap_or(0), c.unwrap_or(0)));
             }
         }
         hook(&mgr);

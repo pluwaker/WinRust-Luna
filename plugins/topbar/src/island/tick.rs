@@ -110,6 +110,8 @@ pub(super) unsafe fn step(screen: Screen) -> bool {
         };
         if agent::lock().card.is_some() {
             size = Size::Card; // it asks: over everything
+        } else if !matches!(size, Size::Expanded | Size::Hud) && luna_view::wants_pill(playing, timer) {
+            size = Size::Compact;
         } else if matches!(size, Size::Nub | Size::Compact | Size::Hidden) && on() && !timer && !cov && agent::status(t).is_some() {
             size = Size::Agent;
         }

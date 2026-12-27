@@ -1,17 +1,11 @@
-//! Multi-window `HWND_BOTTOM` host lifecycle, dirty-only tick dispatch, and public API for `editor-m3`.
+//! Multi-window `HWND_BOTTOM` host lifecycle, dirty-only tick dispatch, and public API for `editor-ux-m3`.
 #![allow(unsafe_op_in_unsafe_fn)]
 use std::{cell::RefCell, collections::{HashMap, HashSet}, ptr};
-use winrust_common::luna::{Profile, WidgetInstance, WidgetKind, grid::EditOverlay, layout, presets};
-use windows_sys::Win32::{
-    Foundation::{HWND, SYSTEMTIME},
-    System::{LibraryLoader::GetModuleHandleW, SystemInformation::GetLocalTime},
-    UI::WindowsAndMessaging::*,
-};
-
+use winrust_common::luna::{Profile, WidgetInstance, WidgetKind, grid::EditOverlay, layout, lyrics, presets};
+use windows_sys::Win32::{Foundation::{HWND, SYSTEMTIME}, System::{LibraryLoader::GetModuleHandleW, SystemInformation::GetLocalTime}, UI::WindowsAndMessaging::*};
 use super::{
-    super::data::{calendar, photo_cache, sysmon, weather},
-    host_wnd::{foreground_covers, paint_widget, primary_monitor, register_class},
-    state::STATE,
+    super::data::{calendar, media::{self, LyricsStatus}, photo_cache, sysmon, weather},
+    host_paint::paint_widget, host_wnd::{foreground_covers, primary_monitor, register_class}, state::STATE,
 };
 
 pub(super) const CLASS_NAME: &str = "RxLunaWidget";
@@ -29,35 +23,38 @@ pub(crate) enum EditEvent {
     RightClick { id: String, screen_pt: [i32; 2] },
     KeyDown { id: String, vk: u32, ctrl: bool, shift: bool },
 }
-
 pub(crate) type EditHandler = fn(EditEvent);
 
-pub(super) struct WidgetWin {
-    pub hwnd: HWND,
-    pub inst: WidgetInstance,
-    pub rect: [i32; 4],
-    pub dpi: u32,
-}
+pub(super) struct WidgetWin { pub hwnd: HWND, pub inst: WidgetInstance, pub rect: [i32; 4], pub dpi: u32 }
 
 pub(super) struct HostState {
-    pub desktop_hwnd: HWND,
-    pub profile: Option<Profile>,
-    pub edit: Option<EditOverlay>,
-    pub edit_handler: Option<EditHandler>,
-    pub weather_setup: Option<fn(HWND)>,
-    pub timer_done: Option<fn(&str, u64)>,
-    pub mon: [i32; 4],
-    pub dpi: u32,
-    pub hidden_for_fs: bool,
-    pub last_minute: Option<(i32, u8, u8, u16, u16)>,
+    pub desktop_hwnd: HWND, pub profile: Option<Profile>, pub edit: Option<EditOverlay>,
+    pub edit_handler: Option<EditHandler>, pub weather_setup: Option<fn(HWND)>,
+    pub timer_done: Option<fn(&str, u64)>, pub photo_pick: Option<fn(HWND, &str)>,
+    pub normal_context: Option<fn(HWND, &str, [i32; 2])>, pub lyrics_import: Option<fn(HWND, &str)>,
+    pub mon: [i32; 4], pub dpi: u32, pub hidden_for_fs: bool,
+    pub last_minute: Option<(i32, u8, u8, u16, u16)>, pub last_lyric_idx: Option<usize>,
     pub wins: HashMap<String, WidgetWin>,
 }
 
 thread_local! {
     pub(super) static HOST: RefCell<HostState> = RefCell::new(HostState {
-        desktop_hwnd: ptr::null_mut(), profile: None, edit: None, edit_handler: None, weather_setup: None, timer_done: None,
-        mon: [0, 0, 1920, 1080], dpi: 96, hidden_for_fs: false, last_minute: None, wins: HashMap::new(),
+        desktop_hwnd: ptr::null_mut(), profile: None, edit: None, edit_handler: None,
+        weather_setup: None, timer_done: None, photo_pick: None, normal_context: None,
+        lyrics_import: None, mon: [0, 0, 1920, 1080], dpi: 96, hidden_for_fs: false,
+        last_minute: None, last_lyric_idx: None, wins: HashMap::new(),
     });
+}
+
+/// Keeps a widget just above its desktop owner and below every normal application window.
+/// Matches `fences/surface.rs::lower_fence`: never pass `SWP_NOOWNERZORDER` with `HWND_BOTTOM`.
+pub(super) unsafe fn lower_above_desktop(h: HWND) {
+    if h.is_null() || IsWindow(h) == 0 { return; }
+    let owner = GetWindow(h, GW_OWNER);
+    for _ in 0..2 {
+        let _ = SetWindowPos(h, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if !owner.is_null() && GetWindow(h, GW_HWNDNEXT) == owner { break; }
+    }
 }
 
 pub(super) unsafe fn on_tick() {
@@ -65,38 +62,47 @@ pub(super) unsafe fn on_tick() {
     if foreground_covers(mon) {
         if !was_hidden {
             HOST.with_borrow_mut(|h| h.hidden_for_fs = true);
-            let hwnds: Vec<HWND> = HOST.with_borrow(|h| h.wins.values().map(|w| w.hwnd).collect());
-            for hwnd in hwnds { ShowWindow(hwnd, SW_HIDE); }
+            for hwnd in HOST.with_borrow(|h| h.wins.values().map(|w| w.hwnd).collect::<Vec<_>>()) { ShowWindow(hwnd, SW_HIDE); }
         }
         if let Some(th) = timer_hwnd { SetTimer(th, HOST_TIMER_ID, FS_POLL_MS, None); }
         return;
     }
     if was_hidden {
         HOST.with_borrow_mut(|h| h.hidden_for_fs = false);
-        let ids: Vec<(String, HWND)> = HOST.with_borrow(|h| h.wins.iter().map(|(k, w)| (k.clone(), w.hwnd)).collect());
-        for (id, hwnd) in ids { ShowWindow(hwnd, SW_SHOWNOACTIVATE); paint_widget(&id); }
+        for (id, hwnd) in HOST.with_borrow(|h| h.wins.iter().map(|(k, w)| (k.clone(), w.hwnd)).collect::<Vec<_>>()) {
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE); lower_above_desktop(hwnd); paint_widget(&id);
+        }
         if let Some(th) = timer_hwnd { SetTimer(th, HOST_TIMER_ID, TICK_MS, None); }
     }
 
-    let due_notes = STATE.with_borrow_mut(|s| s.flush_due_notes(None));
-    for content_id in due_notes {
+    for content_id in STATE.with_borrow_mut(|s| s.flush_due_notes(None)) {
         repaint_where(|w| w.kind == WidgetKind::Notes && w.content_id == content_id);
     }
     let fired = STATE.with_borrow_mut(|s| s.check_due_timers(weather::now_utc_ms()));
     if let Some(cb) = HOST.with_borrow(|h| h.timer_done) { for (id, run_id) in &fired { cb(id, *run_id); } }
     if sysmon::tick(false) { repaint_where(|w| w.kind == WidgetKind::CpuMemory); }
-    for key in photo_cache::poll_ready() {
-        repaint_where(|w| w.kind == WidgetKind::Photo && w.asset_id == key.asset_id);
-    }
+    for key in photo_cache::poll_ready() { repaint_where(|w| w.kind == WidgetKind::Photo && w.asset_id == key.asset_id); }
     if weather::poll_and_refresh(false) { repaint_where(|w| w.kind == WidgetKind::Forecast); }
+
+    if media::poll_async() {
+        repaint_where(|w| matches!(w.kind, WidgetKind::Lyrics | WidgetKind::NowPlaying | WidgetKind::RecordPlayer));
+    } else if let Some(snap) = media::snapshot().filter(|m| m.playing) {
+        repaint_where(|w| matches!(w.kind, WidgetKind::NowPlaying | WidgetKind::RecordPlayer));
+        if let LyricsStatus::Found { data: lyrics::LyricsData::Synced(lines), .. } = media::lyrics_status() {
+            let idx = lyrics::active_line_index(&lines, media::current_pos_ms());
+            if HOST.with_borrow_mut(|h| { let c = h.last_lyric_idx != idx; h.last_lyric_idx = idx; c }) {
+                repaint_where(|w| w.kind == WidgetKind::Lyrics);
+            }
+        }
+        let _ = snap;
+    }
 
     let st = calendar::today_ymd();
     let mut tm = SYSTEMTIME::default();
     GetLocalTime(&mut tm);
     let key = (st.0, st.1, st.2, tm.wHour, tm.wMinute);
     let min_changed = HOST.with_borrow_mut(|h| { let c = h.last_minute != Some(key); if c { h.last_minute = Some(key); } c });
-    let day_changed = STATE.with_borrow_mut(|s| s.sync_today());
-    if min_changed || day_changed {
+    if min_changed || STATE.with_borrow_mut(|s| s.sync_today()) {
         repaint_where(|w| matches!(w.kind, WidgetKind::Clock | WidgetKind::AnalogClock | WidgetKind::Month));
     }
     let running: Vec<String> = STATE.with_borrow(|s| s.timers.iter().filter(|(_, t)| t.running).map(|(k, _)| k.clone()).collect());
@@ -105,7 +111,7 @@ pub(super) unsafe fn on_tick() {
     }
 }
 
-unsafe fn repaint_where(pred: impl Fn(&WidgetInstance) -> bool) {
+pub(super) unsafe fn repaint_where(pred: impl Fn(&WidgetInstance) -> bool) {
     let ids: Vec<String> = HOST.with_borrow(|h| h.wins.iter().filter(|(_, w)| pred(&w.inst)).map(|(k, _)| k.clone()).collect());
     for id in ids { paint_widget(&id); }
 }
@@ -130,8 +136,7 @@ pub(crate) fn sync(desktop_hwnd: HWND, profile: &Profile, edit: Option<&EditOver
         let prev_edit = HOST.with_borrow_mut(|h| {
             let pe = h.edit.clone();
             h.desktop_hwnd = desktop_hwnd; h.profile = Some(profile.clone()); h.edit = edit.cloned();
-            h.mon = mon; h.dpi = dpi; h.hidden_for_fs = covered;
-            pe
+            h.mon = mon; h.dpi = dpi; h.hidden_for_fs = covered; pe
         });
         let keep_ids: HashSet<String> = visible.iter().map(|w| w.id.clone()).collect();
         let remove: Vec<WidgetWin> = HOST.with_borrow_mut(|h| {
@@ -148,19 +153,20 @@ pub(crate) fn sync(desktop_hwnd: HWND, profile: &Profile, edit: Option<&EditOver
             let existing = HOST.with_borrow_mut(|h| {
                 let win = h.wins.get_mut(&inst.id)?;
                 let changed = win.inst != inst || win.rect != r || win.dpi != dpi || prev_edit.as_ref() != edit;
-                win.inst = inst.clone(); win.rect = r; win.dpi = dpi;
-                Some((win.hwnd, changed))
+                win.inst = inst.clone(); win.rect = r; win.dpi = dpi; Some((win.hwnd, changed))
             });
             if let Some((hwnd, changed)) = existing {
                 if changed {
                     SetWindowPos(hwnd, HWND_BOTTOM, r[0], r[1], rw, rh, SWP_NOACTIVATE | if covered { 0 } else { SWP_SHOWWINDOW });
-                    dirty_ids.push(inst.id);
+                    lower_above_desktop(hwnd); dirty_ids.push(inst.id);
                 }
             } else {
-                let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED, crate::w(CLASS_NAME).as_ptr(), ptr::null(), WS_POPUP, r[0], r[1], rw, rh, desktop_hwnd, ptr::null_mut(), GetModuleHandleW(ptr::null()), ptr::null());
+                // Notes must NOT carry WS_EX_NOACTIVATE so its owned popup EDIT keeps keyboard focus and caret.
+                let ex = if inst.kind == WidgetKind::Notes { WS_EX_TOOLWINDOW | WS_EX_LAYERED } else { WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED };
+                let hwnd = CreateWindowExW(ex, crate::w(CLASS_NAME).as_ptr(), ptr::null(), WS_POPUP, r[0], r[1], rw, rh, desktop_hwnd, ptr::null_mut(), GetModuleHandleW(ptr::null()), ptr::null());
                 if !hwnd.is_null() {
                     HOST.with_borrow_mut(|h| { h.wins.insert(inst.id.clone(), WidgetWin { hwnd, inst: inst.clone(), rect: r, dpi }); });
-                    if !covered { SetWindowPos(hwnd, HWND_BOTTOM, r[0], r[1], rw, rh, SWP_NOACTIVATE | SWP_SHOWWINDOW); }
+                    if !covered { SetWindowPos(hwnd, HWND_BOTTOM, r[0], r[1], rw, rh, SWP_NOACTIVATE | SWP_SHOWWINDOW); lower_above_desktop(hwnd); }
                     dirty_ids.push(inst.id);
                 }
             }
@@ -173,37 +179,36 @@ pub(crate) fn sync(desktop_hwnd: HWND, profile: &Profile, edit: Option<&EditOver
 }
 
 pub(crate) fn reposition(desktop_hwnd: HWND) {
-    let snap = HOST.with_borrow(|h| h.profile.clone().map(|p| (p, h.edit.clone())));
-    if let Some((prof, ed)) = snap { sync(desktop_hwnd, &prof, ed.as_ref()); }
+    if let Some((prof, ed)) = HOST.with_borrow(|h| h.profile.clone().map(|p| (p, h.edit.clone()))) { sync(desktop_hwnd, &prof, ed.as_ref()); }
 }
-
-pub(crate) fn invalidate_id(id: &str) { unsafe { paint_widget(id); } }
+#[allow(dead_code)] pub(crate) fn invalidate_id(id: &str) { unsafe { paint_widget(id); } }
 
 pub(crate) fn on_destroy() {
     sysmon::set_visible_count(0);
     let wins: Vec<WidgetWin> = HOST.with_borrow_mut(|h| h.wins.drain().map(|(_, v)| v).collect());
-    unsafe {
-        for w in wins {
-            if !w.hwnd.is_null() && IsWindow(w.hwnd) != 0 { KillTimer(w.hwnd, HOST_TIMER_ID); DestroyWindow(w.hwnd); }
-        }
-    }
-    STATE.with_borrow_mut(|s| { s.flush_due_notes(None); s.hits.clear(); });
+    unsafe { for w in wins { if !w.hwnd.is_null() && IsWindow(w.hwnd) != 0 { KillTimer(w.hwnd, HOST_TIMER_ID); DestroyWindow(w.hwnd); } } }
+    STATE.with_borrow_mut(|s| { s.flush_due_notes(None); s.hits.clear(); s.note_input_rects.clear(); s.note_row_rects.clear(); });
 }
 
 pub(crate) fn set_edit_handler(handler: Option<EditHandler>) { HOST.with_borrow_mut(|h| h.edit_handler = handler); }
 pub(crate) fn set_weather_setup_handler(handler: Option<fn(HWND)>) { HOST.with_borrow_mut(|h| h.weather_setup = handler); }
+#[allow(dead_code)] pub(crate) fn set_timer_done_handler(handler: Option<fn(&str, u64)>) { HOST.with_borrow_mut(|h| h.timer_done = handler); }
+#[allow(dead_code)] pub(crate) fn set_photo_pick_handler(handler: Option<fn(HWND, &str)>) { HOST.with_borrow_mut(|h| h.photo_pick = handler); }
+#[allow(dead_code)] pub(crate) fn set_normal_context_handler(handler: Option<fn(HWND, &str, [i32; 2])>) { HOST.with_borrow_mut(|h| h.normal_context = handler); }
+#[allow(dead_code)] pub(crate) fn set_lyrics_import_handler(handler: Option<fn(HWND, &str)>) { HOST.with_borrow_mut(|h| h.lyrics_import = handler); }
 #[allow(dead_code)]
-pub(crate) fn set_timer_done_handler(handler: Option<fn(&str, u64)>) { HOST.with_borrow_mut(|h| h.timer_done = handler); }
-#[allow(dead_code)]
-pub(crate) fn widget_rect_for(id: &str) -> Option<[i32; 4]> { HOST.with_borrow(|h| h.wins.get(id).map(|w| w.rect)) }
+pub(crate) fn reload_media() {
+    let _ = media::reload();
+    HOST.with_borrow_mut(|h| h.last_lyric_idx = None);
+    unsafe { repaint_where(|w| matches!(w.kind, WidgetKind::Lyrics | WidgetKind::NowPlaying | WidgetKind::RecordPlayer)); }
+}
+#[allow(dead_code)] pub(crate) fn widget_rect_for(id: &str) -> Option<[i32; 4]> { HOST.with_borrow(|h| h.wins.get(id).map(|w| w.rect)) }
 #[allow(dead_code)]
 pub(crate) fn hit_widget_at(screen_pt: [i32; 2]) -> Option<String> {
     HOST.with_borrow(|h| h.wins.iter().find(|(_, w)| screen_pt[0] >= w.rect[0] && screen_pt[0] < w.rect[2] && screen_pt[1] >= w.rect[1] && screen_pt[1] < w.rect[3]).map(|(k, _)| k.clone()))
 }
-#[allow(dead_code)]
-pub(crate) fn active_page() -> u8 { STATE.with_borrow(|s| s.active_page) }
+#[allow(dead_code)] pub(crate) fn active_page() -> u8 { STATE.with_borrow(|s| s.active_page) }
 pub(crate) fn set_active_page(page: u8) { STATE.with_borrow_mut(|s| s.active_page = page % 2); }
-#[allow(dead_code)]
-pub(crate) fn is_compact() -> bool { STATE.with_borrow(|s| s.compact) }
+#[allow(dead_code)] pub(crate) fn is_compact() -> bool { STATE.with_borrow(|s| s.compact) }
 pub(crate) fn reload_weather() { weather::reload_from_disk(); let _ = weather::poll_and_refresh(true); unsafe { repaint_where(|w| w.kind == WidgetKind::Forecast); } }
 pub(crate) fn refresh_photos() { photo_cache::reset(); unsafe { repaint_where(|w| w.kind == WidgetKind::Photo); } }

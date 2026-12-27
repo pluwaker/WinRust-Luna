@@ -12,12 +12,15 @@ use windows_sys::Win32::{
     System::LibraryLoader::GetModuleHandleW,
     UI::{
         HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+        Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent},
         WindowsAndMessaging::{
-            GetSystemMetrics, GetWindowRect, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, ULW_ALPHA,
-            UpdateLayeredWindow, WNDCLASSEXW, WNDPROC,
+            GetSystemMetrics, GetWindowRect, IDC_ARROW, IDC_HAND, LoadCursorW, RegisterClassExW,
+            SM_CXSCREEN, SM_CYSCREEN, SetCursor, ULW_ALPHA, UpdateLayeredWindow, WNDCLASSEXW, WNDPROC,
         },
     },
 };
+
+pub(super) const WM_MOUSELEAVE: u32 = 0x02A3;
 
 pub(super) const PX_PARGB: i32 = 0x000E_200B;
 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
@@ -224,4 +227,13 @@ pub(super) fn clamp_window_pos(x: i32, y: i32, w: i32, h: i32, mon: [i32; 4]) ->
     let cx = x.clamp(mon[0], (mon[2] - w).max(mon[0]));
     let cy = y.clamp(mon[1], (mon[3] - h).max(mon[1]));
     (cx, cy)
+}
+
+pub(super) unsafe fn set_cursor_hand(hand: bool) {
+    SetCursor(LoadCursorW(ptr::null_mut(), if hand { IDC_HAND } else { IDC_ARROW }));
+}
+
+pub(super) unsafe fn track_leave(h: HWND) {
+    let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
+    let _ = TrackMouseEvent(&mut tme);
 }

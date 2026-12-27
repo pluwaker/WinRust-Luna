@@ -1,7 +1,9 @@
 //! Luna desktop edit-mode session, floating top bar, gallery, popover, and native dialogs.
 pub(crate) mod dialogs;
 pub(crate) mod gallery;
+mod gallery_draw;
 mod gallery_meta;
+pub(crate) mod normal_menu;
 pub(crate) mod popover;
 pub(crate) mod session;
 mod session_math;

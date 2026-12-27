@@ -75,7 +75,7 @@ pub(super) unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>, alert: 
 
     // 2. the content: black in the macOS style (the island is, whatever the dock's glass), else the bar's colours
     let p = pal();
-    let (bg, line, white, dim, accent) = if crate::mac() { (rgb(6, 6, 8), rgb(46, 46, 50), rgb(255, 255, 255), rgb(152, 152, 160), p.accent) } else { (p.bg, p.line, p.text, p.dim, p.accent) };
+    let (bg, line, white, dim, accent) = if crate::luna::active() { luna_view::colors() } else if crate::mac() { (rgb(6, 6, 8), rgb(46, 46, 50), rgb(255, 255, 255), rgb(152, 152, 160), p.accent) } else { (p.bg, p.line, p.text, p.dim, p.accent) };
     // the line at rest is a neutral grey, seen on a light and on a dark screen alike; it turns into the pill as it grows
     let grown = ((lh - NUB.1) / (COMPACT.1 - NUB.1)).clamp(0.0, 1.0);
     let (bg, line) = (mix(mix(bg, white, 0.5), bg, grown), mix(mix(bg, white, 0.5), line, grown));
@@ -106,7 +106,8 @@ pub(super) unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>, alert: 
     let left_ms = timer_end.saturating_sub(now()) as i64 + 999;
     let asking = agent::lock().card.is_some();
     let status = agent::status(now());
-    if asking && lh > COMPACT.1 + 8.0 {
+    if !asking && luna_view::draw(dc, w, h, top_pad, mid, lh, m, alert, phase, hot, hot_f, &fonts, (bg, white, dim, accent)) {
+    } else if asking && lh > COMPACT.1 + 8.0 {
         card::draw(dc, w, h, top_pad, hot, fonts.semi, fonts.small, card::Colors { bg, white, dim, accent });
     } else if !alert && !asking && lh > (COMPACT.1 + EXPANDED_IDLE.1) / 2.0 {
         // open

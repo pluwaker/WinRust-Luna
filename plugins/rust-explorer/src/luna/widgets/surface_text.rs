@@ -58,6 +58,20 @@ impl Canvas {
         }
     }
 
+    /// Composites a premultiplied BGRA `Canvas` onto `self` at `(dx, dy)` using GDI+ source-over.
+    pub(crate) fn blit_canvas(&self, src: &Canvas, dx: i32, dy: i32) {
+        if src.w <= 0 || src.h <= 0 { return; }
+        unsafe {
+            self.with_graphics(|g| {
+                let mut gp: *mut GpBitmap = ptr::null_mut();
+                if GdipCreateBitmapFromScan0(src.w, src.h, src.w * 4, PX_PARGB, src.bits.cast::<u8>(), &mut gp) == 0 && !gp.is_null() {
+                    GdipDrawImageRectI(g, gp as *mut GpImage, dx, dy, src.w, src.h);
+                    GdipDisposeImage(gp as *mut GpImage);
+                }
+            });
+        }
+    }
+
     pub(crate) fn draw_text(&self, text: &str, r: RECT, px: i32, weight: i32, rgb: u32, flags: u32) {
         if text.is_empty() || r.right <= r.left || r.bottom <= r.top { return; }
         let face = winrust_common::style::custom_ui_font().unwrap_or_else(|| crate::ui::ui_face().to_string());

@@ -1,6 +1,7 @@
 //! Luna desktop widget host facade: connects `data`, `widgets`, `editor`, `menu`, and IPC commands.
 #![allow(unsafe_op_in_unsafe_fn)]
-use winrust_common::luna::{self, CMD_EDIT_ENTER, CMD_GALLERY_OPEN, CMD_RELOAD};
+use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
+use winrust_common::luna::{self, CMD_EDIT_ENTER, CMD_GALLERY_OPEN, CMD_MEDIA_CHANGED, CMD_RELOAD};
 use windows_sys::Win32::Foundation::{HWND, POINT};
 
 pub(crate) mod data;
@@ -9,6 +10,13 @@ pub(crate) mod menu;
 pub(crate) mod widgets;
 
 use widgets::EditEvent;
+
+static DESKTOP_HWND: AtomicIsize = AtomicIsize::new(0);
+
+fn desk_hwnd(fallback: HWND) -> HWND {
+    let h = DESKTOP_HWND.load(Relaxed) as HWND;
+    if !h.is_null() { h } else { let s = editor::session::desktop_hwnd(); if !s.is_null() { s } else { fallback } }
+}
 
 fn handle_edit_event(ev: EditEvent) {
     let h = editor::session::desktop_hwnd();
@@ -35,14 +43,34 @@ fn handle_weather_setup(hwnd: HWND) {
     editor::dialogs::open_city_dialog(hwnd);
 }
 
+fn handle_photo_pick(widget_hwnd: HWND, id: &str) {
+    let h = desk_hwnd(widget_hwnd);
+    editor::normal_menu::pick_photo_for_widget(widget_hwnd, h, id);
+}
+
+fn handle_normal_context(widget_hwnd: HWND, id: &str, pt: [i32; 2]) {
+    let h = desk_hwnd(widget_hwnd);
+    editor::normal_menu::show_normal_context_menu(h, id, POINT { x: pt[0], y: pt[1] });
+}
+
+fn handle_lyrics_import(widget_hwnd: HWND, track_key: &str) {
+    if editor::normal_menu::import_lyrics_dialog(widget_hwnd, track_key) {
+        widgets::reload_media();
+    }
+}
+
 fn install_handlers() {
     widgets::set_edit_handler(Some(handle_edit_event));
     widgets::set_weather_setup_handler(Some(handle_weather_setup));
+    widgets::set_photo_pick_handler(Some(handle_photo_pick));
+    widgets::set_normal_context_handler(Some(handle_normal_context));
+    widgets::set_lyrics_import_handler(Some(handle_lyrics_import));
 }
 
 /// Synchronizes the Luna desktop widget layer with the active profile (or edit-mode draft).
 pub(crate) fn sync(desktop_hwnd: HWND) {
     if !crate::desk() || desktop_hwnd.is_null() { return; }
+    DESKTOP_HWND.store(desktop_hwnd as isize, Relaxed);
     install_handlers();
     let edit_ov = editor::overlay();
     let profile = editor::draft_profile().unwrap_or_else(luna::load);
@@ -58,9 +86,10 @@ pub(crate) fn reposition(desktop_hwnd: HWND) {
     }
 }
 
-/// Handles broadcast Luna IPC commands (`CMD_RELOAD`, `CMD_EDIT_ENTER`, `CMD_GALLERY_OPEN`).
+/// Handles broadcast Luna IPC commands (`CMD_RELOAD`, `CMD_EDIT_ENTER`, `CMD_GALLERY_OPEN`, `CMD_MEDIA_CHANGED`).
 pub(crate) fn on_ipc(desktop_hwnd: HWND, cmd: usize) {
     if !crate::desk() || desktop_hwnd.is_null() { return; }
+    DESKTOP_HWND.store(desktop_hwnd as isize, Relaxed);
     match cmd {
         CMD_RELOAD => {
             luna::reload();
@@ -78,6 +107,7 @@ pub(crate) fn on_ipc(desktop_hwnd: HWND, cmd: usize) {
                 editor::open_gallery(desktop_hwnd);
             }
         }
+        CMD_MEDIA_CHANGED => widgets::reload_media(),
         _ => {}
     }
 }
@@ -85,6 +115,7 @@ pub(crate) fn on_ipc(desktop_hwnd: HWND, cmd: usize) {
 /// Destroys active edit UI and widget windows on desktop teardown.
 pub(crate) fn on_destroy() {
     if !crate::desk() { return; }
+    DESKTOP_HWND.store(0, Relaxed);
     editor::on_destroy();
     widgets::on_destroy();
 }

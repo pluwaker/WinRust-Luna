@@ -11,6 +11,12 @@ pub struct Media {
     pub pos: i64,
     pub len: i64,
     pub at: u64,
+    pub can_seek: bool,
+    pub can_prev: bool,
+    pub can_next: bool,
+    pub can_play_pause: bool,
+    pub cover_file: String,
+    pub track_key: String,
 }
 
 /// Milliseconds since 1970: the clock the track's position is kept against.
@@ -122,12 +128,34 @@ pub(crate) fn read_media() {
             return None;
         }
         let app_id = s.SourceAppUserModelId().map(|a| a.to_string()).unwrap_or_default();
-        Some((Media { title: p.Title().map(|t| t.to_string()).unwrap_or_default(), artist: p.Artist().map(|t| t.to_string()).unwrap_or_default(), playing, app_id, pos, len, at }, s))
+        let title = p.Title().map(|t| t.to_string()).unwrap_or_default();
+        let artist = p.Artist().map(|t| t.to_string()).unwrap_or_default();
+        let ctrl = s.GetPlaybackInfo().ok().and_then(|i| i.Controls().ok());
+        let can_seek = ctrl.as_ref().and_then(|c| c.IsPlaybackPositionEnabled().ok()).unwrap_or(len > 0);
+        let can_prev = ctrl.as_ref().and_then(|c| c.IsPreviousEnabled().ok()).unwrap_or(true);
+        let can_next = ctrl.as_ref().and_then(|c| c.IsNextEnabled().ok()).unwrap_or(true);
+        let can_play_pause = ctrl.as_ref().and_then(|c| c.IsPlayPauseToggleEnabled().ok()).unwrap_or(true);
+        let track_key = if app_id.is_empty() && title.is_empty() && artist.is_empty() {
+            String::new()
+        } else {
+            winrust_common::luna::media::compute_track_key(&app_id, &title, &artist, len)
+        };
+        let cover_file = crate::luna::media_pub::ensure_cover(&track_key, &p);
+        Some((Media { title, artist, playing, app_id, pos, len, at, can_seek, can_prev, can_next, can_play_pause, cover_file, track_key }, s))
     });
     let (media, session) = match m {
         Some((media, s)) => (Some(media), Some(s)),
         None => (None, None),
     };
+    match &media {
+        Some(m) => crate::luna::media_pub::publish(winrust_common::luna::media::MediaSnapshot {
+            track_key: m.track_key.clone(), title: m.title.clone(), artist: m.artist.clone(), app_id: m.app_id.clone(),
+            playing: m.playing, pos_ms: m.pos, len_ms: m.len, at_utc_ms: m.at,
+            can_seek: m.can_seek, can_prev: m.can_prev, can_next: m.can_next, can_play_pause: m.can_play_pause,
+            cover_file: m.cover_file.clone(), ..Default::default()
+        }),
+        None => crate::luna::media_pub::publish_stopped(wall_ms()),
+    }
     *MEDIA.lock().unwrap() = media;
     *SESSION.lock().unwrap() = session;
 }

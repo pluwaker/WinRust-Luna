@@ -1,24 +1,24 @@
-//! Per-widget window painting, hit dispatch, fullscreen check, and `RxLunaWidget` wndproc.
+//! Fullscreen cover check, class registration, monitor lookup, and `RxLunaWidget` wndproc.
 #![allow(unsafe_op_in_unsafe_fn)]
 use std::{mem::size_of, ptr, sync::atomic::{AtomicBool, Ordering::Relaxed}};
-use winrust_common::{luna::{WidgetKind, tokens}, t};
+use winrust_common::luna::WidgetKind;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-    Graphics::Gdi::{BeginPaint, ClientToScreen, DT_CENTER, DT_SINGLELINE, DT_VCENTER, EndPaint, GetMonitorInfoW, HDC, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, PAINTSTRUCT},
+    Graphics::Gdi::{BeginPaint, ClientToScreen, EndPaint, GetMonitorInfoW, HDC, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, PAINTSTRUCT},
     System::LibraryLoader::GetModuleHandleW,
     UI::{
+        Controls::WM_MOUSELEAVE,
         HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
-        Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT},
+        Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_CONTROL, VK_SHIFT},
         WindowsAndMessaging::*,
     },
 };
 
 use super::{
-    super::data::{calendar, sysmon, weather},
-    host::{CLASS_NAME, EditEvent, HOST, HOST_TIMER_ID, HWND_BOTTOM, invalidate_id, on_tick, set_active_page, sync},
-    host_notes, render_a, render_b,
-    state::{HitAction, HitRegion, STATE, pt_in_rect},
-    surface::{Canvas, Palette},
+    host::{CLASS_NAME, EditEvent, HOST, HOST_TIMER_ID, HWND_BOTTOM, lower_above_desktop, on_tick},
+    host_input, host_notes,
+    host_paint::{find_info, handle_hit, paint_widget},
+    host_tip,
 };
 
 const FS_TOLERANCE_PX: i32 = 2;
@@ -65,105 +65,14 @@ pub(super) unsafe fn register_class() {
     let cls = crate::w(CLASS_NAME);
     let wc = WNDCLASSEXW {
         cbSize: size_of::<WNDCLASSEXW>() as u32,
+        style: CS_DBLCLKS,
         lpfnWndProc: Some(widget_proc),
         hInstance: GetModuleHandleW(ptr::null()),
+        hCursor: ptr::null_mut(),
         lpszClassName: cls.as_ptr(),
         ..std::mem::zeroed()
     };
     RegisterClassExW(&wc);
-}
-
-pub(super) unsafe fn paint_widget(id: &str) {
-    let ctx = HOST.with_borrow(|h| {
-        let win = h.wins.get(id)?;
-        let prof = h.profile.as_ref()?;
-        Some((win.hwnd, win.inst.clone(), win.rect, win.dpi, prof.profile_id.clone(), h.edit.clone(), h.hidden_for_fs))
-    });
-    let Some((hwnd, inst, r, dpi, profile_id, edit, hidden)) = ctx else { return; };
-    if hidden || hwnd.is_null() || IsWindow(hwnd) == 0 { return; }
-    let (w, h_px) = ((r[2] - r[0]).max(1), (r[3] - r[1]).max(1));
-    let Some(c) = Canvas::new(w, h_px, dpi) else { return; };
-    let pal = Palette::from_profile(&profile_id);
-    let compact_sw = STATE.with_borrow(|s| if s.compact { Some(1 - (s.active_page % 2)) } else { None });
-    let mut hits = Vec::new();
-    let mut note_input: Option<RECT> = None;
-
-    match inst.kind {
-        WidgetKind::Photo => {
-            render_a::render_photo(&c, &pal, &inst);
-            if inst.id == "angel" {
-                if let Some(target_page) = compact_sw {
-                    let sw = RECT { left: w - c.px(66), top: c.px(12), right: w - c.px(12), bottom: c.px(34) };
-                    c.fill_round_rect(sw.left as f32, sw.top as f32, (sw.right - sw.left) as f32, (sw.bottom - sw.top) as f32, c.px(8) as f32, tokens::argb(tokens::CARD_BG, 210));
-                    c.draw_text(t!("Заметки", "Notes", tw: "筆記"), sw, c.px(10), 500, pal.fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                    hits.push(HitRegion { rect: sw, action: HitAction::PageSwitch(target_page) });
-                }
-            }
-        }
-        WidgetKind::Notes => {
-            let (nh, ir) = STATE.with_borrow_mut(|s| {
-                let ns = s.ensure_notes(&inst.content_id);
-                render_a::render_notes(&c, &pal, &inst, ns, compact_sw)
-            });
-            hits = nh;
-            note_input = Some(ir);
-        }
-        WidgetKind::CpuMemory => {
-            render_a::render_cpu_memory(&c, &pal);
-            let snap = sysmon::snapshot();
-            host_notes::set_tooltip(hwnd, &format!("{:.1} / {:.1} GiB", snap.mem_avail_gib, snap.mem_total_gib));
-        }
-        WidgetKind::Timer => hits = STATE.with_borrow_mut(|s| {
-            let t = s.timer_mut(&inst.content_id).clone();
-            render_a::render_timer(&c, &pal, &inst, &t)
-        }),
-        WidgetKind::Month => hits = STATE.with_borrow(|s| render_b::render_month(&c, &pal, &inst, &s.calendar)),
-        WidgetKind::Forecast => hits = render_b::render_forecast(&c, &pal, &inst),
-        WidgetKind::Clock => render_b::render_clock(&c, &pal),
-        WidgetKind::AnalogClock => render_b::render_analog_clock(&c, &pal),
-        WidgetKind::Lyrics | WidgetKind::NowPlaying | WidgetKind::RecordPlayer => render_b::render_media_idle(&c, &pal, &inst),
-    }
-
-    if let Some(ov) = edit.as_ref() {
-        let sel = ov.selected_id.as_deref() == Some(id);
-        c.draw_edit_overlay(&pal, sel, sel && ov.forbidden);
-    }
-    c.commit(hwnd);
-    STATE.with_borrow_mut(|s| { s.hits.insert(id.to_string(), hits); });
-    if let Some(ir) = note_input {
-        host_notes::sync_note_edit(hwnd, id, &inst.content_id, ir, dpi, edit.is_none());
-    }
-}
-
-pub(super) fn on_note_quick_add(widget_id: &str, content_id: &str, text: String) {
-    if STATE.with_borrow_mut(|s| s.add_note(content_id, text)) { invalidate_id(widget_id); }
-}
-
-unsafe fn handle_hit(hwnd: HWND, id: &str, action: HitAction) {
-    let cid = HOST.with_borrow(|h| h.wins.get(id).map(|w| w.inst.content_id.clone()).unwrap_or_default());
-    match action {
-        HitAction::NoteToggle(item_id) => { STATE.with_borrow_mut(|s| s.toggle_note(&cid, item_id)); paint_widget(id); }
-        HitAction::NoteRetry => { STATE.with_borrow_mut(|s| { s.flush_due_notes(Some(if cid.is_empty() { "notes-main" } else { &cid })); }); paint_widget(id); }
-        HitAction::NoteFocusInput => host_notes::focus_note_edit(hwnd),
-        HitAction::TimerToggle => { STATE.with_borrow_mut(|s| s.timer_toggle(&cid)); paint_widget(id); }
-        HitAction::TimerReset => { STATE.with_borrow_mut(|s| s.timer_reset(&cid)); paint_widget(id); }
-        HitAction::TimerRepeat => { STATE.with_borrow_mut(|s| s.timer_repeat(&cid)); paint_widget(id); }
-        HitAction::TimerPreset(secs) => { STATE.with_borrow_mut(|s| s.timer_set_preset(&cid, secs)); paint_widget(id); }
-        HitAction::CalPrev => { STATE.with_borrow_mut(|s| { s.calendar.viewed = calendar::step_month(s.calendar.viewed.0, s.calendar.viewed.1, -1); }); paint_widget(id); }
-        HitAction::CalNext => { STATE.with_borrow_mut(|s| { s.calendar.viewed = calendar::step_month(s.calendar.viewed.0, s.calendar.viewed.1, 1); }); paint_widget(id); }
-        HitAction::CalHome => { STATE.with_borrow_mut(|s| { let t = s.calendar.last_today; s.calendar.viewed = (t.0, t.1); }); paint_widget(id); }
-        HitAction::WeatherSetup => { if let Some(cb) = HOST.with_borrow(|h| h.weather_setup) { cb(hwnd); } }
-        HitAction::WeatherRetry => { let _ = weather::poll_and_refresh(true); paint_widget(id); }
-        HitAction::PageSwitch(page) => {
-            set_active_page(page);
-            let snapshot = HOST.with_borrow(|h| h.profile.clone().map(|p| (h.desktop_hwnd, p, h.edit.clone())));
-            if let Some((desk, prof, ed)) = snapshot { sync(desk, &prof, ed.as_ref()); }
-        }
-    }
-}
-
-unsafe fn find_id_by_hwnd(hwnd: HWND) -> Option<String> {
-    HOST.with_borrow(|h| h.wins.iter().find(|(_, w)| w.hwnd == hwnd).map(|(k, _)| k.clone()))
 }
 
 unsafe extern "system" fn widget_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -172,56 +81,103 @@ unsafe extern "system" fn widget_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             if lp != 0 {
                 let pos = &mut *(lp as *mut WINDOWPOS);
                 if pos.flags & SWP_NOZORDER == 0 { pos.hwndInsertAfter = HWND_BOTTOM; }
-                pos.flags |= SWP_NOACTIVATE;
+                let is_notes = find_info(h).is_some_and(|(_, k, ..)| k == WidgetKind::Notes);
+                if !is_notes { pos.flags |= SWP_NOACTIVATE; }
             }
             0
         }
-        WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
-        WM_CTLCOLOREDIT => host_notes::handle_ctlcolor_edit(wp as HDC, lp as HWND).map_or_else(|| DefWindowProcW(h, msg, wp, lp), |br| br as LRESULT),
+        WM_MOUSEACTIVATE => {
+            let is_notes = find_info(h).is_some_and(|(_, k, ..)| k == WidgetKind::Notes);
+            if is_notes { MA_ACTIVATE as LRESULT } else { MA_NOACTIVATE as LRESULT }
+        }
+        WM_CTLCOLOREDIT => host_notes::handle_ctlcolor_edit(wp as HDC, lp as HWND)
+            .map_or_else(|| DefWindowProcW(h, msg, wp, lp), |br| br as LRESULT),
+        WM_SETCURSOR => {
+            if let Some((id, ..)) = find_info(h) {
+                let edit_mode = HOST.with_borrow(|st| st.edit.is_some());
+                if host_input::on_set_cursor(h, &id, edit_mode) { return 1; }
+            }
+            DefWindowProcW(h, msg, wp, lp)
+        }
         WM_TIMER if wp == HOST_TIMER_ID => { on_tick(); 0 }
+        WM_TIMER if wp == host_input::ANIM_TIMER_ID => {
+            if let Some((id, ..)) = find_info(h) {
+                if host_input::on_anim_tick(h, &id) { paint_widget(&id); }
+            }
+            0
+        }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let _ = BeginPaint(h, &mut ps);
             EndPaint(h, &ps);
-            if let Some(id) = find_id_by_hwnd(h) { paint_widget(&id); }
+            if let Some((id, ..)) = find_info(h) { paint_widget(&id); }
             0
         }
-        WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {
+        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
             let (lx, ly) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
             let mut pt = POINT { x: lx, y: ly };
             ClientToScreen(h, &mut pt);
-            let Some(id) = find_id_by_hwnd(h) else { return 0; };
+            let Some((id, kind, ..)) = find_info(h) else { return 0; };
             if let Some(cb) = HOST.with_borrow(|st| st.edit.as_ref().and(st.edit_handler)) {
-                let ev = match msg {
-                    WM_LBUTTONDOWN => EditEvent::MouseDown { id, screen_pt: [pt.x, pt.y], local_pt: [lx, ly] },
-                    WM_MOUSEMOVE => EditEvent::MouseMove { id, screen_pt: [pt.x, pt.y], local_pt: [lx, ly] },
-                    _ => EditEvent::MouseUp { id, screen_pt: [pt.x, pt.y], local_pt: [lx, ly] },
-                };
-                cb(ev);
+                if msg != WM_LBUTTONDBLCLK {
+                    let ev = match msg {
+                        WM_LBUTTONDOWN => EditEvent::MouseDown { id, screen_pt: [pt.x, pt.y], local_pt: [lx, ly] },
+                        WM_MOUSEMOVE => EditEvent::MouseMove { id, screen_pt: [pt.x, pt.y], local_pt: [lx, ly] },
+                        _ => EditEvent::MouseUp { id, screen_pt: [pt.x, pt.y], local_pt: [lx, ly] },
+                    };
+                    cb(ev);
+                }
                 return 0;
             }
-            if msg == WM_LBUTTONDOWN {
-                let action = STATE.with_borrow(|s| s.hits.get(&id).and_then(|list| list.iter().find(|r| pt_in_rect(r.rect, lx, ly)).map(|r| r.action.clone())));
-                if let Some(act) = action { handle_hit(h, &id, act); }
+            match msg {
+                WM_MOUSEMOVE => { if host_input::on_mouse_move(h, &id, lx, ly) { paint_widget(&id); } }
+                WM_LBUTTONDOWN => {
+                    if kind == WidgetKind::Notes { let _ = SetFocus(h); lower_above_desktop(h); }
+                    if host_input::on_lbutton_down(h, &id, lx, ly) { paint_widget(&id); }
+                }
+                WM_LBUTTONUP => {
+                    let (act, repaint) = host_input::on_lbutton_up(&id, lx, ly);
+                    if let Some(a) = act { handle_hit(h, &id, a); }
+                    else if repaint { paint_widget(&id); }
+                }
+                WM_LBUTTONDBLCLK => {
+                    if let Some(a) = host_input::on_lbutton_dblclk(&id, lx, ly) { handle_hit(h, &id, a); }
+                }
+                _ => {}
+            }
+            0
+        }
+        WM_MOUSELEAVE => {
+            if let Some((id, ..)) = find_info(h) {
+                if host_input::on_mouse_leave(h, &id) { paint_widget(&id); }
             }
             0
         }
         WM_RBUTTONUP => {
             let mut pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
             ClientToScreen(h, &mut pt);
-            if let (Some(id), Some(cb)) = (find_id_by_hwnd(h), HOST.with_borrow(|st| st.edit.as_ref().and(st.edit_handler))) {
-                cb(EditEvent::RightClick { id, screen_pt: [pt.x, pt.y] });
+            if let Some((id, ..)) = find_info(h) {
+                if let Some(cb) = HOST.with_borrow(|st| st.edit.as_ref().and(st.edit_handler)) {
+                    cb(EditEvent::RightClick { id, screen_pt: [pt.x, pt.y] });
+                } else if let Some(cb) = HOST.with_borrow(|st| st.normal_context) {
+                    cb(h, &id, [pt.x, pt.y]);
+                }
             }
             0
         }
         WM_KEYDOWN => {
-            if let (Some(id), Some(cb)) = (find_id_by_hwnd(h), HOST.with_borrow(|st| st.edit.as_ref().and(st.edit_handler))) {
+            if let (Some((id, ..)), Some(cb)) = (find_info(h), HOST.with_borrow(|st| st.edit.as_ref().and(st.edit_handler))) {
                 cb(EditEvent::KeyDown { id, vk: wp as u32, ctrl: GetKeyState(VK_CONTROL as i32) < 0, shift: GetKeyState(VK_SHIFT as i32) < 0 });
                 return 0;
             }
             DefWindowProcW(h, msg, wp, lp)
         }
-        WM_NCDESTROY => { host_notes::destroy_for_parent(h); 0 }
+        WM_NCDESTROY => {
+            if let Some((id, ..)) = find_info(h) { host_input::remove_widget(h, &id); }
+            host_notes::close_for_parent(h, true);
+            host_tip::destroy_for_parent(h);
+            0
+        }
         _ => DefWindowProcW(h, msg, wp, lp),
     }
 }

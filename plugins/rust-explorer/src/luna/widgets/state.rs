@@ -1,20 +1,49 @@
 //! Shared runtime state, hit-target definitions, debounced notes saving, and timer persistence (B07–B09).
-use std::{cell::RefCell, collections::HashMap, time::{Duration, Instant}};
-use winrust_common::luna::store::{NoteItem, TimerState, load_notes, load_timers, save_notes, save_timers};
+use std::{cell::RefCell, collections::HashMap, time::Instant};
+use winrust_common::luna::store::{TimerState, load_timers, save_timers};
 use windows_sys::Win32::Foundation::RECT;
-use super::super::data::{calendar, weather};
-
-pub(crate) const NOTES_DEBOUNCE: Duration = Duration::from_millis(400);
+use super::{super::data::{calendar, weather}, state_notes::NoteState};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum HitAction {
-    NoteToggle(u64), NoteRetry, NoteFocusInput,
-    TimerToggle, TimerReset, TimerPreset(u32), TimerRepeat,
-    CalPrev, CalNext, CalHome, WeatherSetup, WeatherRetry, PageSwitch(u8),
+    NoteToggle(u64),
+    NoteEdit(u64),
+    NoteDelete(u64),
+    NoteAdd,
+    NoteRetry,
+    NoteFocusInput,
+    TimerToggle,
+    TimerReset,
+    TimerPreset(u32),
+    TimerRepeat,
+    CalPrev,
+    CalNext,
+    CalHome,
+    WeatherSetup,
+    WeatherRetry,
+    PageSwitch(u8),
+    PhotoPick,
+    MediaPrev,
+    MediaPlayPause,
+    MediaNext,
+    MediaSeek,
+    MediaOpenSource,
+    LyricsImport,
+    LyricsSourceToggle,
 }
 
 #[derive(Clone)]
-pub(crate) struct HitRegion { pub rect: RECT, pub action: HitAction }
+pub(crate) struct HitRegion {
+    pub rect: RECT,
+    pub action: HitAction,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct HitVisual {
+    pub hover_t: f32,
+    pub pressed: bool,
+    pub focused: bool,
+}
 
 pub(crate) fn pt_in_rect(r: RECT, x: i32, y: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
@@ -29,14 +58,6 @@ pub(crate) fn format_remaining_ceil(ms: u64) -> String {
     if h > 0 { format!("{h:02}:{m:02}:{s:02}") } else { format!("{m:02}:{s:02}") }
 }
 
-#[derive(Default)]
-pub(crate) struct NoteState {
-    pub items: Vec<NoteItem>,
-    pub dirty_since: Option<Instant>,
-    pub save_error: Option<String>,
-    pub loaded: bool,
-}
-
 pub(crate) struct CalendarState {
     pub viewed: (i32, u8),
     pub last_today: (i32, u8, u8),
@@ -49,6 +70,8 @@ pub(crate) struct WidgetState {
     pub timers_loaded: bool,
     pub calendar: CalendarState,
     pub hits: HashMap<String, Vec<HitRegion>>,
+    pub note_input_rects: HashMap<String, RECT>,
+    pub note_row_rects: HashMap<String, Vec<(u64, RECT)>>,
     pub active_page: u8,
     pub compact: bool,
 }
@@ -66,6 +89,8 @@ impl WidgetState {
                 monday_first: calendar::locale_monday_first(),
             },
             hits: HashMap::new(),
+            note_input_rects: HashMap::new(),
+            note_row_rects: HashMap::new(),
             active_page: 0,
             compact: false,
         }
@@ -74,59 +99,38 @@ impl WidgetState {
     pub(crate) fn ensure_notes(&mut self, content_id: &str) -> &mut NoteState {
         let key = if content_id.is_empty() { "notes-main" } else { content_id };
         let entry = self.notes.entry(key.to_string()).or_default();
-        if !entry.loaded {
-            match load_notes(key) {
-                Ok(items) => { entry.items = items; entry.save_error = None; }
-                Err(e) => { entry.save_error = Some(e.to_string()); }
-            }
-            entry.loaded = true;
-        }
+        entry.load_with(key, None);
         entry
     }
 
-    pub(crate) fn toggle_note(&mut self, content_id: &str, item_id: u64) {
-        let ns = self.ensure_notes(content_id);
-        if let Some(it) = ns.items.iter_mut().find(|i| i.id == item_id) {
-            it.done = !it.done;
-            ns.dirty_since = Some(Instant::now());
-        }
+    pub(crate) fn add_note(&mut self, content_id: &str, text: &str) -> bool {
+        self.ensure_notes(content_id).add(text)
     }
 
-    pub(crate) fn add_note(&mut self, content_id: &str, text: String) -> bool {
-        let trimmed = text.trim();
-        if trimmed.is_empty() { return false; }
-        let ns = self.ensure_notes(content_id);
-        let next_id = ns.items.iter().map(|i| i.id).max().unwrap_or(0).saturating_add(1);
-        ns.items.push(NoteItem { id: next_id, done: false, text: trimmed.to_string() });
-        ns.dirty_since = Some(Instant::now());
-        true
+    pub(crate) fn toggle_note(&mut self, content_id: &str, item_id: u64) -> bool {
+        self.ensure_notes(content_id).toggle(item_id)
+    }
+
+    pub(crate) fn edit_note(&mut self, content_id: &str, item_id: u64, text: &str) -> bool {
+        self.ensure_notes(content_id).edit(item_id, text)
+    }
+
+    pub(crate) fn delete_note(&mut self, content_id: &str, item_id: u64) -> bool {
+        self.ensure_notes(content_id).delete(item_id)
+    }
+
+    pub(crate) fn note_item_text(&mut self, content_id: &str, item_id: u64) -> Option<String> {
+        self.ensure_notes(content_id).items.iter().find(|i| i.id == item_id).map(|i| i.text.clone())
     }
 
     pub(crate) fn flush_due_notes(&mut self, force_id: Option<&str>) -> Vec<String> {
         let mut changed = Vec::new();
         let now = Instant::now();
         for (id, ns) in &mut self.notes {
-            let due = force_id == Some(id.as_str())
-                || ns.dirty_since.is_some_and(|at| now.saturating_duration_since(at) >= NOTES_DEBOUNCE);
-            if !due { continue; }
-            match save_notes(id, &ns.items) {
-                Ok(()) => {
-                    ns.dirty_since = None;
-                    if ns.save_error.take().is_some() { changed.push(id.clone()); }
-                }
-                Err(e) => {
-                    ns.dirty_since = None;
-                    ns.save_error = Some(e.to_string());
-                    changed.push(id.clone());
-                }
-            }
+            let force = force_id == Some(id.as_str());
+            if ns.flush(id, force, now) { changed.push(id.clone()); }
         }
         changed
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn has_pending_note_saves(&self) -> bool {
-        self.notes.values().any(|n| n.dirty_since.is_some())
     }
 
     pub(crate) fn ensure_timers_loaded(&mut self) {

@@ -17,7 +17,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         quiet::reload(); // the notification centre turned "Do not disturb"
         return 0;
     }
-    if msg != 0 && msg == winrust_common::luna::msg() { luna::reload(hwnd); place(hwnd); InvalidateRect(hwnd, null(), 0); return 0; }
+    if msg != 0 && msg == winrust_common::luna::msg() { luna::on_ipc(hwnd, wp, lp); return 0; }
     if msg != 0 && msg == i18n::style::bar_settings_msg() {
         bar_settings();
         return 0;

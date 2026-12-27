@@ -12,6 +12,8 @@ use crate::style::{self, Corners, Side, Style, write_atomic_bytes};
 pub mod assets;
 pub mod grid;
 pub mod layout;
+pub mod lyrics;
+pub mod media;
 pub mod presets;
 mod schema;
 mod schema_widget;
@@ -30,6 +32,13 @@ const CACHE_TTL: Duration = Duration::from_secs(1);
 pub const CMD_RELOAD: usize = 0;
 pub const CMD_EDIT_ENTER: usize = 1;
 pub const CMD_GALLERY_OPEN: usize = 2;
+pub const CMD_MEDIA_CHANGED: usize = 3;
+pub const CMD_MEDIA_PREV: usize = 10;
+pub const CMD_MEDIA_PLAY_PAUSE: usize = 11;
+pub const CMD_MEDIA_NEXT: usize = 12;
+pub const CMD_MEDIA_SEEK: usize = 13;
+pub const CMD_MEDIA_OPEN_SOURCE: usize = 14;
+pub const CMD_MEDIA_NEXT_OUTPUT: usize = 15;
 
 /// `%APPDATA%\WinRust\luna`.
 pub fn dir() -> Option<PathBuf> { std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("WinRust").join("luna")) }
@@ -241,9 +250,11 @@ pub fn msg() -> u32 {
 
 pub fn broadcast() { broadcast_cmd(CMD_RELOAD); }
 
-pub fn broadcast_cmd(cmd: usize) {
+pub fn broadcast_cmd(cmd: usize) { broadcast_cmd_lp(cmd, 0); }
+
+pub fn broadcast_cmd_lp(cmd: usize, lp: isize) {
     let m = msg();
-    if m != 0 { unsafe { PostMessageW(HWND_BROADCAST, m, cmd, 0) }; }
+    if m != 0 { unsafe { PostMessageW(HWND_BROADCAST, m, cmd, lp) }; }
 }
 
 #[cfg(test)]
