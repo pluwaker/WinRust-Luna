@@ -203,3 +203,32 @@ fn cover_cache_recovers_after_initial_miss() {
         assert!(!second.is_null(), "cover cache must not negative-cache initial misses");
     }
 }
+
+#[test]
+fn vibrant_cover_color_extracts_dominant_hue_and_handles_monochrome() {
+    let mut red_dom = vec![(220u8, 40, 50); 10];
+    red_dom.push((40, 110, 220));
+    let c_red = shape::pick_vibrant_rgb(&red_dom).expect("red cover color");
+    let (r, g, b) = (c_red & 0xFF, (c_red >> 8) & 0xFF, (c_red >> 16) & 0xFF);
+    assert!(r > g + 80 && r > b + 80, "expected red dominant, got ({r},{g},{b})");
+
+    let dark_blue = vec![(12u8, 32, 96); 12];
+    let c_blue = shape::pick_vibrant_rgb(&dark_blue).expect("boosted blue");
+    let (r, _g, b) = (c_blue & 0xFF, (c_blue >> 8) & 0xFF, (c_blue >> 16) & 0xFF);
+    assert!(b >= 180 && b > r + 60, "dark blue must be boosted for OLED, got b={b} r={r}");
+
+    let mono = vec![(0u8, 0, 0), (64, 64, 64), (180, 180, 180), (255, 255, 255)];
+    assert_eq!(shape::pick_vibrant_rgb(&mono), None);
+}
+
+#[test]
+fn cover_accent_color_samples_loaded_cover_png() {
+    let _guard = cover_test_lock();
+    let _gp = ensure_gp();
+    unsafe {
+        let png = make_sample_cover_png();
+        crate::luna::media_pub::seed_cover_bytes_for_test("cover-hue-track", png);
+        let col = luna_view::cover_accent_color("cover-hue-track", "");
+        assert!(col.is_some_and(|c| c != 0), "expected non-zero dominant cover color");
+    }
+}

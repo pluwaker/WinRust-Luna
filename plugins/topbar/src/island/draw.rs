@@ -64,8 +64,10 @@ pub(super) unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>, alert: 
     }
     let px = std::slice::from_raw_parts_mut(bits, (w * h) as usize);
 
+    let p = pal();
+    let (bg, line, white, dim, accent) = if crate::luna::active() { luna_view::colors() } else if crate::mac() { (rgb(6, 6, 8), rgb(46, 46, 50), rgb(255, 255, 255), rgb(152, 152, 160), p.accent) } else { (p.bg, p.line, p.text, p.dim, p.accent) };
     // 1. the mask: the pill (or the notch, its top corners square under the screen edge) in white, anti-aliased
-    let wave = pro::shape::active_wave(lh, m, alert, phase);
+    let wave = pro::shape::active_wave(lh, m, alert, phase, accent);
     px.fill(0);
     let radius = (h as f32).min(scaled(if notch() { 40 } else { 52 }) as f32); // corner diameter: a capsule while small, soft corners when open
     if let Some((_, amp, ph, _)) = wave { pro::shape::fill_wavy_mask(dc, w, h, radius, notch(), amp, ph); } else { pill_mask(dc, w, h, radius, notch()); }
@@ -75,8 +77,6 @@ pub(super) unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>, alert: 
     }
 
     // 2. the content: black in the macOS style (the island is, whatever the dock's glass), else the bar's colours
-    let p = pal();
-    let (bg, line, white, dim, accent) = if crate::luna::active() { luna_view::colors() } else if crate::mac() { (rgb(6, 6, 8), rgb(46, 46, 50), rgb(255, 255, 255), rgb(152, 152, 160), p.accent) } else { (p.bg, p.line, p.text, p.dim, p.accent) };
     // the line at rest is a neutral grey, seen on a light and on a dark screen alike; it turns into the pill as it grows
     let grown = ((lh - NUB.1) / (COMPACT.1 - NUB.1)).clamp(0.0, 1.0);
     let (bg, line) = (mix(mix(bg, white, 0.5), bg, grown), mix(mix(bg, white, 0.5), line, grown));

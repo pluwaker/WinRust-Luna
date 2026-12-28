@@ -9,7 +9,7 @@ mod luna_island;
 mod luna_media;
 #[path = "luna_profiles.rs"]
 mod luna_profiles;
-pub(crate) use luna_island::toggle as toggle_island;
+pub(crate) use luna_island::{choose_wave_mode, pick_wave_color, toggle as toggle_island, wave_mode_choices};
 pub(crate) use luna_media::{cycle_lyrics_source, cycle_media_source, cycle_top_gap, toggle_trace};
 pub(crate) use luna_profiles::{
     change_dock, delete_active as delete_profile, duplicate_active as duplicate_profile,
@@ -313,7 +313,7 @@ mod tests {
         let off = ln::Profile::default();
         let rows_off = build_rows(&off, status_text(true, false), true);
         assert!(has_op(&rows_off, |o| matches!(o, Op::LunaToggle)));
-        assert!(!has_op(&rows_off, |o| matches!(o, Op::LunaPreset | Op::LunaEdit | Op::LunaGallery | Op::LunaMediaSource | Op::LunaLyricsSource | Op::LunaTopGap | Op::LunaTrace | Op::LunaSmartGuides | Op::LunaWidgetAnimations | Op::LunaIslandDashboard | Op::LunaIslandWave | Op::LunaIslandIdlePill | Op::LunaIslandMonitors | Op::LunaRestoreFactory | Op::LunaRestoreBackup)));
+        assert!(!has_op(&rows_off, |o| matches!(o, Op::LunaPreset | Op::LunaEdit | Op::LunaGallery | Op::LunaMediaSource | Op::LunaLyricsSource | Op::LunaTopGap | Op::LunaTrace | Op::LunaSmartGuides | Op::LunaWidgetAnimations | Op::LunaIslandDashboard | Op::LunaIslandWave | Op::LunaIslandWaveMode | Op::LunaIslandWaveColor | Op::LunaIslandIdlePill | Op::LunaIslandMonitors | Op::LunaRestoreFactory | Op::LunaRestoreBackup)));
 
         let on = ln::Profile {
             enabled: true,
@@ -337,6 +337,8 @@ mod tests {
         assert!(has_op(&rows_no_bak, |o| matches!(o, Op::LunaWidgetAnimations)));
         assert!(has_op(&rows_no_bak, |o| matches!(o, Op::LunaIslandDashboard)));
         assert!(has_op(&rows_no_bak, |o| matches!(o, Op::LunaIslandWave)));
+        assert!(has_op(&rows_no_bak, |o| matches!(o, Op::LunaIslandWaveMode)));
+        assert!(has_op(&rows_no_bak, |o| matches!(o, Op::LunaIslandWaveColor)));
         assert!(has_op(&rows_no_bak, |o| matches!(o, Op::LunaIslandIdlePill)));
         assert!(has_op(&rows_no_bak, |o| matches!(o, Op::LunaIslandMonitors)));
         assert!(has_op(&rows_no_bak, |o| matches!(o, Op::LunaRestoreFactory)));

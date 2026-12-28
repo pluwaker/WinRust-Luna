@@ -88,6 +88,11 @@ pub(super) fn hits(area: RECT) -> Vec<(RECT, HomeHit)> {
     out
 }
 
+fn contrast_on(c: u32) -> u32 {
+    let luma = (c & 0xFF) * 299 + ((c >> 8) & 0xFF) * 587 + ((c >> 16) & 0xFF) * 114;
+    if luma < 140_000 { FG_WHITE } else { OLED_BG }
+}
+
 pub(super) unsafe fn draw(
     dc: HDC,
     area: RECT,
@@ -108,7 +113,7 @@ pub(super) unsafe fn draw(
 
     // 1. OLED Media Player with radial ambient glow
     draw_card(dc, player, CARD_BG, CARD_LINE, sc(22) as f32);
-    let glow_c = if m.is_some_and(|x| x.playing) { WAVE_CRIMSON } else { accent };
+    let glow_c = if m.is_some_and(|x| x.playing) { super::shape::resolve_music_wave_color(accent, m) } else { accent };
     draw_radial_glow(dc, (player.left + sc(48)) as f32, (player.top + sc(48)) as f32, sc(82) as f32, glow_c, 165);
     let art = RECT { left: player.left + sc(14), top: player.top + sc(14), right: player.left + sc(70), bottom: player.top + sc(70) };
     let (tk, cf) = m.map_or(("", ""), |md| (md.track_key.as_str(), md.cover_file.as_str()));
@@ -135,13 +140,13 @@ pub(super) unsafe fn draw(
     SelectObject(dc, fonts.small);
     text(dc, artist, RECT { left: art.right + sc(12), top: player.top + sc(40), right: player.right - sc(44), bottom: player.top + sc(60) }, if lyric_line.is_some() { glow_c } else { FG_DIM }, DT_LEFT);
     if playing {
-        equalizer(dc, player.right - sc(36), player.top + sc(38), phase, WAVE_CRIMSON);
+        equalizer(dc, player.right - sc(36), player.top + sc(38), phase, accent);
     }
 
     // Seek bar
     let frac = if len > 0 { pos as f32 / len as f32 } else { 0.0 };
     let bar = RECT { left: player.left + sc(14), top: player.top + sc(89), right: player.right - sc(14), bottom: player.top + sc(94) };
-    draw_progress(dc, bar, frac, CARD_LINE, if playing { WAVE_CRIMSON } else { FG_WHITE });
+    draw_progress(dc, bar, frac, CARD_LINE, if playing { accent } else { FG_WHITE });
     SelectObject(dc, fonts.small);
     text(dc, &mmss(pos), RECT { left: bar.left, top: bar.bottom + sc(2), right: bar.left + sc(44), bottom: bar.bottom + sc(16) }, FG_DIM, DT_LEFT);
     if len > 0 {
@@ -154,8 +159,8 @@ pub(super) unsafe fn draw(
     let sq = |cx: i32, sz: i32| RECT { left: cx - sz / 2, top: cy - sz / 2, right: cx + sz / 2, bottom: cy + sz / 2 };
     SelectObject(dc, fonts.glyph);
     text(dc, "\u{E892}", sq(px - sc(46), sc(28)), FG_WHITE, DT_CENTER);
-    round_fill(dc, sq(px, sc(34)), if playing { WAVE_CRIMSON } else { FG_WHITE }, sc(34) as f32);
-    text(dc, if playing { "\u{E769}" } else { "\u{E768}" }, sq(px, sc(34)), OLED_BG, DT_CENTER);
+    round_fill(dc, sq(px, sc(34)), if playing { accent } else { FG_WHITE }, sc(34) as f32);
+    text(dc, if playing { "\u{E769}" } else { "\u{E768}" }, sq(px, sc(34)), if playing { contrast_on(accent) } else { OLED_BG }, DT_CENTER);
     text(dc, "\u{E893}", sq(px + sc(46), sc(28)), FG_WHITE, DT_CENTER);
     let lyr_r = sq(player.right - sc(26), sc(28));
     let lyr_on = luna_lyrics::is_open();

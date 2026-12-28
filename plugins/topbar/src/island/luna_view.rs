@@ -5,10 +5,10 @@ use crate::luna::media_pub;
 use windows::core::Interface;
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows_sys::Win32::Graphics::GdiPlus::{
-    CombineModeReplace, GdipCreateBitmapFromScan0, GdipDisposeImage, GdipDrawImageRectRectI,
-    GdipGetImageGraphicsContext, GdipGetImageHeight, GdipGetImageWidth, GdipLoadImageFromStream,
-    GdipResetClip, GdipSetClipPath, GdipSetInterpolationMode, GpBitmap, GpImage,
-    InterpolationModeHighQualityBicubic,
+    CombineModeReplace, GdipBitmapGetPixel, GdipCreateBitmapFromScan0, GdipDisposeImage,
+    GdipDrawImageRectRectI, GdipGetImageGraphicsContext, GdipGetImageHeight, GdipGetImageWidth,
+    GdipLoadImageFromStream, GdipResetClip, GdipSetClipPath, GdipSetInterpolationMode, GpBitmap,
+    GpImage, InterpolationModeHighQualityBicubic,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::SetCursor;
 use winrust_common::luna::tokens;
@@ -22,12 +22,12 @@ const COVER_CACHE_PX: i32 = 112;
 const PIXEL_FORMAT_32BPP_ARGB: i32 = 0x0026_200A;
 
 thread_local! {
-    static COVER_IMG: RefCell<Option<(String, isize)>> = const { RefCell::new(None) };
+    static COVER_IMG: RefCell<Option<(String, isize, Option<u32>)>> = const { RefCell::new(None) };
 }
 
-/// Luna island colors `(bg, line, fg, muted, accent)` matching `winrust_common::luna::tokens`.
+/// Luna island colors `(bg, line, fg, muted, accent)`, following WinRust's live `pal().accent`.
 pub(super) fn colors() -> (u32, u32, u32, u32, u32) {
-    (tokens::colorref(tokens::MENU_BG), rgb(46, 48, 56), tokens::colorref(tokens::FG), tokens::colorref(tokens::MUTED), tokens::colorref(crate::luna::accent_rgb()))
+    (tokens::colorref(tokens::MENU_BG), rgb(46, 48, 56), tokens::colorref(tokens::FG), tokens::colorref(tokens::MUTED), pal().accent)
 }
 
 /// Whether the collapsed Luna playing pill should stay visible in the reserved top strip.
@@ -82,7 +82,7 @@ pub(super) fn buttons(w: i32, _h: i32) -> Vec<(RECT, Btn)> {
     v
 }
 
-unsafe fn decode_cover_bitmap(bytes: &[u8]) -> Option<isize> {
+unsafe fn decode_cover_bitmap(bytes: &[u8]) -> Option<(isize, Option<u32>)> {
     if bytes.is_empty() { return None; }
     let stream = SHCreateMemStream(Some(bytes))?;
     let mut src: *mut GpImage = null_mut();
@@ -92,6 +92,7 @@ unsafe fn decode_cover_bitmap(bytes: &[u8]) -> Option<isize> {
     GdipGetImageHeight(src, &mut sh);
     let mut dst: *mut GpBitmap = null_mut();
     let ok = sw > 0 && sh > 0 && GdipCreateBitmapFromScan0(COVER_CACHE_PX, COVER_CACHE_PX, 0, PIXEL_FORMAT_32BPP_ARGB, null(), &mut dst) == 0 && !dst.is_null();
+    let mut dom = None;
     if ok {
         let mut g: *mut GpGraphics = null_mut();
         if GdipGetImageGraphicsContext(dst as *mut GpImage, &mut g) == 0 && !g.is_null() {
@@ -102,23 +103,35 @@ unsafe fn decode_cover_bitmap(bytes: &[u8]) -> Option<isize> {
             GdipDrawImageRectRectI(g, src, 0, 0, COVER_CACHE_PX, COVER_CACHE_PX, sx, sy, side, side, 2, null(), 0, null_mut());
             GdipDeleteGraphics(g);
         }
+        let mut samples = Vec::with_capacity(144);
+        for gy in 0..12 {
+            let py = (gy * 2 + 1) * COVER_CACHE_PX / 24;
+            for gx in 0..12 {
+                let px = (gx * 2 + 1) * COVER_CACHE_PX / 24;
+                let mut argb = 0u32;
+                if GdipBitmapGetPixel(dst, px, py, &mut argb) == 0 {
+                    samples.push((((argb >> 16) & 0xFF) as u8, ((argb >> 8) & 0xFF) as u8, (argb & 0xFF) as u8));
+                }
+            }
+        }
+        dom = super::pro::shape::pick_vibrant_rgb(&samples);
     }
     GdipDisposeImage(src);
     drop(stream);
-    ok.then_some(dst as isize)
+    ok.then_some((dst as isize, dom))
 }
 
 pub(super) unsafe fn cached_cover_image(track_key: &str, cover_file: &str) -> *mut GpImage {
     if track_key.is_empty() {
-        if let Some((_, old)) = COVER_IMG.with_borrow_mut(Option::take) {
+        if let Some((_, old, _)) = COVER_IMG.with_borrow_mut(Option::take) {
             if old != 0 { GdipDisposeImage(old as *mut GpImage); }
         }
         return null_mut();
     }
-    if let Some(ptr) = COVER_IMG.with_borrow(|c| c.as_ref().filter(|(k, p)| k == track_key && *p != 0).map(|(_, p)| *p)) {
+    if let Some(ptr) = COVER_IMG.with_borrow(|c| c.as_ref().filter(|(k, p, _)| k == track_key && *p != 0).map(|(_, p, _)| *p)) {
         return ptr as *mut GpImage;
     }
-    if let Some((_, old)) = COVER_IMG.with_borrow_mut(Option::take) {
+    if let Some((_, old, _)) = COVER_IMG.with_borrow_mut(Option::take) {
         if old != 0 { GdipDisposeImage(old as *mut GpImage); }
     }
     let created = media_pub::with_cover_bytes(track_key, |bytes| decode_cover_bitmap(bytes))
@@ -128,13 +141,20 @@ pub(super) unsafe fn cached_cover_image(track_key: &str, cover_file: &str) -> *m
             let path = winrust_common::luna::media::media_cover_path(cover_file)?;
             let bytes = std::fs::read(path).ok()?;
             decode_cover_bitmap(&bytes)
-        })
-        .unwrap_or(0);
+        });
     // Never negative-cache misses so delayed thumbnails render immediately once ready.
-    if created != 0 {
-        COVER_IMG.with_borrow_mut(|c| *c = Some((track_key.to_string(), created)));
+    if let Some((ptr, dom)) = created.filter(|&(p, _)| p != 0) {
+        COVER_IMG.with_borrow_mut(|c| *c = Some((track_key.to_string(), ptr, dom)));
+        return ptr as *mut GpImage;
     }
-    created as *mut GpImage
+    null_mut()
+}
+
+/// Returns the vibrant dominant color extracted from the active track's cover art (as COLORREF).
+pub(super) unsafe fn cover_accent_color(track_key: &str, cover_file: &str) -> Option<u32> {
+    if track_key.is_empty() { return None; }
+    let _ = cached_cover_image(track_key, cover_file);
+    COVER_IMG.with_borrow(|c| c.as_ref().filter(|(k, p, _)| k == track_key && *p != 0).and_then(|(_, _, col)| *col))
 }
 
 #[allow(clippy::too_many_arguments)]

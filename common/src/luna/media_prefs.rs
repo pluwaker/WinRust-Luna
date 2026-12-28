@@ -6,6 +6,32 @@ use super::schema_widget::{escape_val, unescape_val};
 
 const PREFS_FILE: &str = "prefs.txt";
 pub const GRACE_MS: u64 = 1500;
+pub const DEFAULT_WAVE_COLOR: u32 = 0xFF3B47;
+
+/// Source of the Dynamic Island music wave color (`accent`, `cover`, or `custom`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum WaveColorMode {
+    #[default]
+    Accent,
+    Cover,
+    Custom,
+}
+
+impl WaveColorMode {
+    pub const ALL: [WaveColorMode; 3] = [Self::Accent, Self::Cover, Self::Custom];
+
+    pub fn as_str(self) -> &'static str {
+        match self { Self::Accent => "accent", Self::Cover => "cover", Self::Custom => "custom" }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "cover" => Self::Cover,
+            "custom" => Self::Custom,
+            _ => Self::Accent,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MediaPrefs {
@@ -19,6 +45,8 @@ pub struct MediaPrefs {
     pub widget_animations: bool,
     pub island_dashboard: bool,
     pub island_wave: bool,
+    pub island_wave_mode: WaveColorMode,
+    pub island_wave_color: u32,
     pub island_idle_pill: bool,
     pub island_monitors: bool,
 }
@@ -36,6 +64,8 @@ impl Default for MediaPrefs {
             widget_animations: true,
             island_dashboard: true,
             island_wave: true,
+            island_wave_mode: WaveColorMode::Accent,
+            island_wave_color: DEFAULT_WAVE_COLOR,
             island_idle_pill: true,
             island_monitors: true,
         }
@@ -157,6 +187,8 @@ pub fn load_media_prefs_in(d: &Path) -> MediaPrefs {
             "widget_animations" => p.widget_animations = v.trim() == "1" || v.trim() == "true",
             "island_dashboard" => p.island_dashboard = v.trim() == "1" || v.trim() == "true",
             "island_wave" => p.island_wave = v.trim() == "1" || v.trim() == "true",
+            "island_wave_mode" => p.island_wave_mode = WaveColorMode::parse(v),
+            "island_wave_color" => p.island_wave_color = u32::from_str_radix(v.trim().trim_start_matches('#'), 16).map(|c| c & 0x00FF_FFFF).unwrap_or(DEFAULT_WAVE_COLOR),
             "island_idle_pill" => p.island_idle_pill = v.trim() == "1" || v.trim() == "true",
             "island_monitors" => p.island_monitors = v.trim() == "1" || v.trim() == "true",
             _ => {}
@@ -167,7 +199,7 @@ pub fn load_media_prefs_in(d: &Path) -> MediaPrefs {
 
 pub fn save_media_prefs_in(d: &Path, prefs: &MediaPrefs) -> io::Result<()> {
     let text = format!(
-        "pinned_app_id={}\ntrace_enabled={}\ntop_gap_dip={}\ndock_magnify={}\ndock_magnify_pct={}\ndock_gap_dip={}\nsmart_guides={}\nwidget_animations={}\nisland_dashboard={}\nisland_wave={}\nisland_idle_pill={}\nisland_monitors={}\n",
+        "pinned_app_id={}\ntrace_enabled={}\ntop_gap_dip={}\ndock_magnify={}\ndock_magnify_pct={}\ndock_gap_dip={}\nsmart_guides={}\nwidget_animations={}\nisland_dashboard={}\nisland_wave={}\nisland_wave_mode={}\nisland_wave_color={:06X}\nisland_idle_pill={}\nisland_monitors={}\n",
         escape_val(prefs.pinned_app_id.trim()),
         u8::from(prefs.trace_enabled),
         prefs.top_gap_dip.min(64),
@@ -178,6 +210,8 @@ pub fn save_media_prefs_in(d: &Path, prefs: &MediaPrefs) -> io::Result<()> {
         u8::from(prefs.widget_animations),
         u8::from(prefs.island_dashboard),
         u8::from(prefs.island_wave),
+        prefs.island_wave_mode.as_str(),
+        prefs.island_wave_color & 0x00FF_FFFF,
         u8::from(prefs.island_idle_pill),
         u8::from(prefs.island_monitors),
     );
@@ -252,16 +286,22 @@ mod tests {
             pinned_app_id: "ru.yandex.desktop.music".into(), trace_enabled: true, top_gap_dip: 12,
             dock_magnify: false, dock_magnify_pct: 140, dock_gap_dip: 18,
             smart_guides: false, widget_animations: false, island_dashboard: false,
-            island_wave: true, island_idle_pill: false, island_monitors: true,
+            island_wave: true, island_wave_mode: WaveColorMode::Cover, island_wave_color: 0x44CCFF,
+            island_idle_pill: false, island_monitors: true,
         };
         save_media_prefs_in(&d, &p).unwrap();
         assert_eq!(load_media_prefs_in(&d), p);
+        let p_custom = MediaPrefs { island_wave_mode: WaveColorMode::Custom, ..p };
+        save_media_prefs_in(&d, &p_custom).unwrap();
+        assert_eq!(load_media_prefs_in(&d), p_custom);
         // Legacy prefs without dock_*/island_*/smart_guides keys get defaults.
         std::fs::write(d.join("media").join(PREFS_FILE), "top_gap_dip=6\n").unwrap();
         let legacy = load_media_prefs_in(&d);
         assert_eq!((legacy.top_gap_dip, legacy.dock_magnify, legacy.dock_magnify_pct, legacy.dock_gap_dip), (6, true, 125, 14));
         assert!(legacy.smart_guides && legacy.widget_animations && legacy.island_dashboard);
         assert!(legacy.island_wave && legacy.island_idle_pill && legacy.island_monitors);
+        assert_eq!(legacy.island_wave_mode, WaveColorMode::Accent);
+        assert_eq!(legacy.island_wave_color, DEFAULT_WAVE_COLOR);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

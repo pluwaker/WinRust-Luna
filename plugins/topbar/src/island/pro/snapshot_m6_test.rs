@@ -181,7 +181,7 @@ fn blit(dst: &mut [u32], dw: i32, dh: i32, src: &[u32], sw: i32, sh: i32, ox: i3
 fn render_m6_verification_snapshots() {
     let _gp = ensure_gp();
     SCALE.set(1.0);
-    let accent = rgb(255, 138, 61);
+    let accent = rgb(140, 110, 255);
     let dir = Path::new(r"d:\WinLoveOnRust\verification-shots\m6");
     let (wcfg, wcache) = sample_weather();
     let media = sample_media();
@@ -207,9 +207,10 @@ fn render_m6_verification_snapshots() {
             copied_until: 999999,
             ..Default::default()
         };
+        let cover_wave = luna_view::cover_accent_color(&media.track_key, &media.cover_file).unwrap_or(accent);
         let cases: [(monitors::PillKind, Option<(u32, f32, f32, u8)>); 6] = [
             (monitors::PillKind::Idle, None),
-            (monitors::PillKind::Music, Some((wave::WAVE_CRIMSON, 4.0, 0.7, 240))),
+            (monitors::PillKind::Music, Some((accent, 4.0, 0.7, 240))),
             (monitors::PillKind::Download, None),
             (monitors::PillKind::Timer, Some((wave::WAVE_AMBER, 2.2, 0.5, 210))),
             (monitors::PillKind::Reminder, Some((wave::WAVE_AMBER, 3.0, 0.9, 230))),
@@ -228,14 +229,14 @@ fn render_m6_verification_snapshots() {
         base.lyric_line = None;
         save_png(&dir.join("island-pills-m6.png"), cw, ch, &mut pills_px);
 
-        // 2. Expanded Tab 1 Home with wavy bottom silhouette & album cover art
+        // 2. Expanded Tab 1 Home with wavy bottom silhouette (cover color) & album cover art
         let (dw, dh) = (tabs::DASH_W as i32, tabs::DASH_H as i32);
         let mut home_px = shape_test::render_masked_island(
             dw,
             dh,
             52.0,
             backdrop,
-            Some((wave::WAVE_CRIMSON, 5.0, 0.8, 240)),
+            Some((cover_wave, 5.0, 0.8, 240)),
             |dc, w, h| {
                 tabs::draw_tab_bar(dc, w, 0, tabs::Tab::Home, 2, false, &fonts, accent);
                 let area = tabs::content_rect(w, h, 0);

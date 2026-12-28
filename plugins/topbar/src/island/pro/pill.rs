@@ -188,7 +188,7 @@ unsafe fn draw_music(dc: HDC, w: i32, h: i32, top_pad: i32, mid: i32, m: &crate:
     let art_s = sc(24).max(16);
     let art = RECT { left: sc(8), top: mid - art_s / 2, right: sc(8) + art_s, bottom: mid + art_s / 2 };
     luna_view::draw_cover_or_badge(dc, art, &m.track_key, &m.cover_file, art_s as f32 * 0.55, OLED_BG, accent, fonts.glyph);
-    equalizer(dc, w - sc(30), mid - sc(1), phase, WAVE_CRIMSON);
+    equalizer(dc, w - sc(30), mid - sc(1), phase, accent);
     SelectObject(dc, fonts.semi);
     let line = lyric.filter(|s| !s.is_empty()).unwrap_or(if m.title.is_empty() { "Music" } else { &m.title });
     text(dc, line, RECT { left: art.right + sc(8), top: top_pad, right: w - sc(36), bottom: h - sc(2) }, FG_WHITE, DT_LEFT);

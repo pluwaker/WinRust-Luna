@@ -80,6 +80,12 @@ pub(crate) fn island_dashboard() -> bool { prefs().island_dashboard }
 /// Returns cached `island_wave` from `MediaPrefs` (default `true`).
 pub(crate) fn island_wave() -> bool { prefs().island_wave }
 
+/// Returns cached `island_wave_mode` from `MediaPrefs` (default `Accent`).
+pub(crate) fn island_wave_mode() -> media_prefs::WaveColorMode { prefs().island_wave_mode }
+
+/// Returns cached `island_wave_color` as GDI COLORREF (`0x00BBGGRR`).
+pub(crate) fn island_wave_color_ref() -> u32 { winrust_common::luna::tokens::colorref(prefs().island_wave_color) }
+
 /// Returns cached `island_idle_pill` from `MediaPrefs` (default `true`).
 pub(crate) fn island_idle_pill() -> bool { prefs().island_idle_pill }
 
