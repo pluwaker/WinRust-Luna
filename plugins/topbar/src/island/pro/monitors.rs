@@ -130,10 +130,12 @@ pub(super) unsafe fn poll(now_ms: u64, fs: bool) {
             m.last_slow_ms = now_ms;
             let (cpu, ram, gpu, dn, up) = crate::widgets::island_stats_snapshot();
             (m.snap.cpu_pct, m.snap.ram_pct, m.snap.gpu_pct, m.snap.down_bps, m.snap.up_bps) = (cpu, ram, gpu, dn, up);
-            m.snap.mic_in_use = scan::reg_device_in_use(r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone");
-            m.snap.cam_in_use = scan::reg_device_in_use(r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam");
+            let procs = scan::running_process_names();
+            let boot_ft = scan::boot_filetime_from(wall / 1000, now_ms);
+            m.snap.mic_in_use = scan::reg_device_in_use(r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone", boot_ft, &procs);
+            m.snap.cam_in_use = scan::reg_device_in_use(r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam", boot_ft, &procs);
             if !crate::rec::running() {
-                let obs = scan::process_running("obs64.exe");
+                let obs = procs.contains("obs64.exe");
                 if obs && m.rec_started_ms == 0 { m.rec_started_ms = now_ms; }
                 if !obs { m.rec_started_ms = 0; }
                 m.snap.obs_rec = obs;
