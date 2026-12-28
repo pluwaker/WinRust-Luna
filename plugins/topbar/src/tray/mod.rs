@@ -58,7 +58,7 @@ pub(super) unsafe fn create_host() {
         reserve::start_if_requested();
     }
     // The bar may run elevated while apps and explorer do not; UIPI would drop their messages to us (icon data).
-    for m in [WM_COPYDATA, SET_OVERLAY, progress::SET_VALUE, progress::SET_STATE, THUMBBAR_ADD, THUMBBAR_UPDATE, THUMBBAR_SET_IMAGELIST, DESKTOP_SWIPE, SH_MSG.get()] {
+    for m in [WM_COPYDATA, WM_COMMAND, SET_OVERLAY, progress::SET_VALUE, progress::SET_STATE, THUMBBAR_ADD, THUMBBAR_UPDATE, THUMBBAR_SET_IMAGELIST, DESKTOP_SWIPE, SH_MSG.get()] {
         ChangeWindowMessageFilterEx(host, m, MSGFLT_ALLOW, null_mut());
     }
     // ITaskbarList::HrInit reads the task band from this property of the first Shell_TrayWnd, which is ours: without it

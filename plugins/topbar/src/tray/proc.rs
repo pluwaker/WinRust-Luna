@@ -111,6 +111,11 @@ pub(super) fn taskband(skip: &mut Vec<HWND>, code: WPARAM, w: HWND, alive: impl 
     true
 }
 
+/// Shell_TrayWnd `WM_COMMAND` IDs for Minimize All (407), Undo Minimize All (416), and Toggle Desktop (419).
+pub(super) fn is_desktop_tray_command(wp: WPARAM) -> bool {
+    matches!(wp & 0xFFFF, 407 | 416 | 419)
+}
+
 /// How SHQueryUserNotificationState asks the taskbar whether the user may be disturbed; the answer is a QUNS_ value. Left
 /// unanswered it says 0, and programs (this bar too, see `notif::welcome`) then keep their notifications to themselves.
 const NOTIFY_STATE: u32 = 0x4EF;
@@ -196,6 +201,16 @@ pub(crate) unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM,
         if c.dw == 0 && c.cb >= 0x34 && !c.p.is_null() {
             return appbar_answer(std::slice::from_raw_parts(c.p, c.cb as usize));
         }
+        return 0;
+    }
+    if msg == WM_COMMAND && is_desktop_tray_command(wp) {
+        let other = find_other("Shell_TrayWnd");
+        if !other.is_null() {
+            let mut r = 0usize;
+            SendMessageTimeoutW(other, msg, wp, lp, SMTO_ABORTIFHUNG, 300, &mut r);
+            return r as LRESULT;
+        }
+        crate::shared::spawn(winrust_common::desktop::toggle_shortcut);
         return 0;
     }
     DefWindowProcW(hwnd, msg, wp, lp)

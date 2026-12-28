@@ -635,5 +635,15 @@ mod tray_cases {
         assert!(!rect_changed(Some(rc), rc));
         assert!(rect_changed(Some(rc), [0, 1032, 1920, 1079]));
     }
+
+    #[test]
+    fn desktop_tray_commands_match_only_minimize_and_toggle_ids() {
+        for wp in [407usize, 416, 419, 0x0001_0197, 0x0001_01A0, 0x0001_01A3] {
+            assert!(is_desktop_tray_command(wp), "expected match for {wp:#x}");
+        }
+        for wp in [0usize, 408, 415, 418, 420] {
+            assert!(!is_desktop_tray_command(wp), "unexpected match for {wp:#x}");
+        }
+    }
 }
 
