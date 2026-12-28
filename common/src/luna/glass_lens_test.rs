@@ -1,19 +1,54 @@
 //! Unit tests verifying PSD dark glass pill bevel, refraction, neutral dispersion, and edge-clamped SDF geometry.
 
-use super::glass_lens::{LensStyle, capture_bounds, render_lens, render_lens_at, rounded_box_sdf};
+use super::glass_lens::{LensStyle, capture_bounds, render_lens, render_lens_at, render_lens_at_edges, rounded_box_sdf};
 
 fn lum(px: u32) -> f32 {
     (((px >> 16) & 255) as f32 + ((px >> 8) & 255) as f32 + (px & 255) as f32) / 3.0
 }
 
 #[test]
-fn sdf_reports_flat_top_for_notch_and_curved_normals_at_corners() {
-    let (d_top, nx, ny) = rounded_box_sdf(100.0, 0.5, 200.0, 60.0, 20.0, true);
-    assert!(d_top < 0.0 && nx.abs() < 1e-4 && ny < -0.9);
+fn sdf_reports_open_top_for_notch_and_curved_normals_at_corners() {
+    let (d_top, _, _) = rounded_box_sdf(100.0, 0.5, 200.0, 60.0, 20.0, true);
+    assert!(-d_top > 20.0, "open top notch must treat top center as deep interior, got d={d_top}");
+
+    let (d_left, lnx, lny) = rounded_box_sdf(0.5, 0.5, 200.0, 60.0, 20.0, true);
+    assert!((d_left + 0.5).abs() < 1e-4 && lnx < -0.9 && lny.abs() < 1e-4);
+
+    let (d_bot, bnx, bny) = rounded_box_sdf(100.0, 59.5, 200.0, 60.0, 20.0, true);
+    assert!((d_bot + 0.5).abs() < 1e-4 && bnx.abs() < 1e-4 && bny > 0.9);
+
+    let (w, h, m) = (200i32, 60i32, 16i32);
+    let (bw, bh) = (w + m * 2, h + m * 2);
+    let bg = vec![0xFF_0B0B0Du32; (bw * bh) as usize];
+    let mut flush = vec![0u32; (w * h) as usize];
+    let mut float = vec![0u32; (w * h) as usize];
+    render_lens(&mut flush, w, h, &bg, bw, bh, m, 20.0, true, &LensStyle::capsule());
+    render_lens(&mut float, w, h, &bg, bw, bh, m, 20.0, false, &LensStyle::capsule());
+    assert!(lum(flush[(w / 2) as usize]) < 45.0, "flush notch must omit top hairline");
+    assert!(lum(flush[((h / 2) * w) as usize]) > 90.0, "flush notch must keep left rim");
+    assert!(lum(flush[((h - 1) * w + w / 2) as usize]) > 90.0, "flush notch must keep bottom rim");
+    assert!(lum(float[(w / 2) as usize]) > 120.0, "floating pill must draw top hairline");
 
     let (d_corner, cx, cy) = rounded_box_sdf(12.0, 12.0, 200.0, 120.0, 28.0, false);
     assert!(d_corner.is_finite());
     assert!(cx < -0.4 && cy < -0.4, "top-left corner normal must point diagonally outward: ({cx},{cy})");
+}
+
+#[test]
+fn open_bottom_omits_bottom_rim_for_wavy_island() {
+    let (w, h, m) = (220i32, 64i32, 16i32);
+    let (bw, bh) = (w + m * 2, h + m * 2);
+    let bg = vec![0xFF_0B0B0Du32; (bw * bh) as usize];
+    let mut flush_wavy = vec![0u32; (w * h) as usize];
+    let mut float_wavy = vec![0u32; (w * h) as usize];
+    render_lens_at_edges(&mut flush_wavy, w, h, &bg, bw, bh, m as f32, m as f32, 20.0, true, true, &LensStyle::island());
+    render_lens_at_edges(&mut float_wavy, w, h, &bg, bw, bh, m as f32, m as f32, 20.0, false, true, &LensStyle::island());
+    assert!(lum(flush_wavy[((h - 1) * w + w / 2) as usize]) < 45.0, "flush wavy island must omit bottom hairline");
+    assert!(lum(flush_wavy[(w / 2) as usize]) < 45.0, "flush wavy island must omit top hairline");
+    assert!(lum(flush_wavy[((h / 2) * w) as usize]) > 90.0, "flush wavy island must keep left rim");
+    assert!(lum(float_wavy[((h - 1) * w + w / 2) as usize]) < 45.0, "floating wavy island must omit bottom hairline");
+    assert!(lum(float_wavy[(w / 2) as usize]) > 120.0, "floating wavy island must keep top hairline");
+    assert!(lum(float_wavy[((h / 2) * w) as usize]) > 90.0, "floating wavy island must keep left rim");
 }
 
 #[test]

@@ -33,6 +33,7 @@ pub(crate) struct GlassKey {
     pub(crate) w: i32, pub(crate) h: i32, pub(crate) body_h: i32,
     pub(crate) radius_bits: u32,
     pub(crate) square_top: bool,
+    pub(crate) open_bottom: bool,
     pub(crate) backdrop_gen: u64,
     pub(crate) style_key: u64,
 }
@@ -145,7 +146,8 @@ unsafe fn capture_live(hwnd: HWND, vw: i32, vh: i32) -> Option<Vec<u32>> {
         GdiFlush();
         let sl = std::slice::from_raw_parts(bits, (vw * vh) as usize);
         let step = (sl.len() / 64).max(1);
-        sl.iter().step_by(step).any(|&p| p & 0x00FF_FFFF != 0).then(|| sl.to_vec())
+        let first = sl[0] & 0x00FF_FFFF;
+        sl.iter().step_by(step).any(|&p| (p & 0x00FF_FFFF) != first).then(|| sl.to_vec())
     })
 }
 
@@ -252,7 +254,7 @@ fn crop_desktop(d: &DesktopBackdrop, cx: i32, cy: i32, cw: i32, ch: i32) -> Vec<
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn render_cached(
     slot: Slot, dst: &mut [u32], screen_x: i32, screen_y: i32, w: i32, h: i32,
-    body_h: i32, radius: f32, square_top: bool, style: &LensStyle, strip_alpha_tail: bool, build_mask: bool,
+    body_h: i32, radius: f32, square_top: bool, open_bottom: bool, style: &LensStyle, build_mask: bool,
 ) -> bool {
     let (total, body_px) = ((w * h) as usize, (w * body_h.min(h)) as usize);
     if w <= 0 || h <= 0 || body_h <= 0 || dst.len() < total { return false; }
@@ -260,17 +262,23 @@ pub(crate) unsafe fn render_cached(
     STATE.with_borrow_mut(|st| {
         if !ensure_desktop(st) { return false; }
         let Some(desk) = st.desktop.as_ref() else { return false };
-        let key = GlassKey { slot: slot as u8, screen_x, screen_y, w, h, body_h: body_h.min(h), radius_bits: radius.to_bits(), square_top, backdrop_gen: desk.bg_gen, style_key: sk };
+        let key = GlassKey { slot: slot as u8, screen_x, screen_y, w, h, body_h: body_h.min(h), radius_bits: radius.to_bits(), square_top, open_bottom, backdrop_gen: desk.bg_gen, style_key: sk };
         let idx = slot as usize;
         if st.slots[idx].as_ref().is_none_or(|e| e.key != key || e.px.len() != total || (build_mask && e.mask.len() != total)) {
             let margin = (style.refract_px.ceil() as i32 + style.blur_radius).clamp(6, 28);
             let (cx, cy, cw, ch, _, _) = glass_lens::capture_bounds(screen_x, screen_y, w, key.body_h, margin, [desk.vx, desk.vy, desk.vw, desk.vh]);
             let bg = crop_desktop(desk, cx, cy, cw, ch);
             let mut px = vec![0u32; total];
-            glass_lens::render_lens_at(&mut px[..body_px], w, key.body_h, &bg, cw, ch, (screen_x - cx) as f32, (screen_y - cy) as f32, radius, square_top, style);
+            glass_lens::render_lens_at_edges(&mut px[..body_px], w, key.body_h, &bg, cw, ch, (screen_x - cx) as f32, (screen_y - cy) as f32, radius, square_top, open_bottom, style);
             let mask = if build_mask { px.iter().map(|&p| (p >> 24) as u8).collect() } else { Vec::new() };
-            if strip_alpha_tail {
-                for p in &mut px[..body_px] { *p &= 0x00FF_FFFF; }
+            if matches!(slot, Slot::Island) {
+                for p in &mut px[..body_px] {
+                    let a = (*p >> 24) & 255;
+                    *p = if a == 255 { *p } else if a == 0 { 0xFF00_0000 | (style.tint_rgb & 0x00FF_FFFF) } else {
+                        let un = |sh: u32| ((((*p >> sh) & 255) * 255 + a / 2) / a).min(255);
+                        0xFF00_0000 | (un(16) << 16) | (un(8) << 8) | un(0)
+                    };
+                }
                 if body_px < total { px[body_px..total].fill(0); }
             }
             st.slots[idx] = Some(RenderedGlass { key, px, mask });
@@ -293,7 +301,8 @@ mod tests {
         let (a, b) = (style_key(&LensStyle::capsule()), style_key(&LensStyle::island()));
         assert_ne!(a, b);
         assert_eq!(a, style_key(&LensStyle::capsule()));
-        let k1 = GlassKey { slot: 0, screen_x: 0, screen_y: 0, w: 100, h: 40, body_h: 40, radius_bits: 18f32.to_bits(), square_top: false, backdrop_gen: 1, style_key: a };
+        let k1 = GlassKey { slot: 0, screen_x: 0, screen_y: 0, w: 100, h: 40, body_h: 40, radius_bits: 18f32.to_bits(), square_top: false, open_bottom: false, backdrop_gen: 1, style_key: a };
         assert_ne!(k1, GlassKey { backdrop_gen: 2, ..k1 });
+        assert_ne!(k1, GlassKey { open_bottom: true, ..k1 });
     }
 }

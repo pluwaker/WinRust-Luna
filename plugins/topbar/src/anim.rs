@@ -118,7 +118,8 @@ pub(super) unsafe fn glow(dc: HDC, key: i32, on: bool, r: RECT, from: u32, to: u
     let t = if tray || menu { on as u8 as f32 } else { hv(key, on) };
     let p = if tray && !on { 0.0 } else { press_t(key) };
     if t > 0.01 || p > 0.0 {
-        fill(dc, r, mix(mix(from, to, t), pal().accent, 0.5 * p), rad);
+        if !menu && crate::luna::glass_bar::dock_glass_active() { crate::luna::glass_bar::paint_dock_tile(dc, r, t, 0.0, p, false, false); }
+        else { fill(dc, r, mix(mix(from, to, t), pal().accent, 0.5 * p), rad); }
     }
 }
 

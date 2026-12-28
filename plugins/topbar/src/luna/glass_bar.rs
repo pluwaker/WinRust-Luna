@@ -25,8 +25,9 @@ pub(crate) unsafe fn paint_dock_glass(hwnd: HWND, bits: *mut u32, w: i32, h: i32
         ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF)
     };
     let style = LensStyle::dock(tint, alpha);
+    let square_top = crate::at_top() && crate::dock_gap() == 0;
     let dst = std::slice::from_raw_parts_mut(bits, (w * h) as usize);
-    glass_cache::render_cached(Slot::Dock, dst, wr.left, wr.top, w, h, h, rad, false, &style, false, true)
+    glass_cache::render_cached(Slot::Dock, dst, wr.left, wr.top, w, h, h, rad, square_top, false, &style, true)
 }
 
 /// Applies the cached rounded glass lens alpha mask to `bits` (keeping crisp icons/text inside) and presents via `UpdateLayeredWindow`.
@@ -66,15 +67,76 @@ pub(crate) unsafe fn paint_capsule_glass(_hwnd: HWND, bits: *mut u32, w: i32, h:
     if bits.is_null() || w <= 0 || h <= 0 { return false; }
     let style = LensStyle::capsule();
     let dst = std::slice::from_raw_parts_mut(bits, (w * h) as usize);
-    glass_cache::render_cached(Slot::Capsule, dst, screen_x, screen_y, w, h, h, radius, square_top, &style, false, false)
+    glass_cache::render_cached(Slot::Capsule, dst, screen_x, screen_y, w, h, h, radius, square_top, false, &style, false)
 }
 
 /// Renders (or copies from cache) optical glass behind Dynamic Island (`body_h` excludes droplet room below the wavy edge).
 #[allow(clippy::too_many_arguments)]
-pub(crate) unsafe fn paint_island_glass(_hwnd: HWND, px: &mut [u32], w: i32, h: i32, screen_x: i32, screen_y: i32, body_h: i32, radius_px: f32, square_top: bool) -> bool {
+pub(crate) unsafe fn paint_island_glass(_hwnd: HWND, px: &mut [u32], w: i32, h: i32, screen_x: i32, screen_y: i32, body_h: i32, radius_px: f32, square_top: bool, open_bottom: bool) -> bool {
     if w <= 0 || h <= 0 || body_h <= 2 || px.len() < (w * h) as usize { return false; }
     let style = LensStyle::island();
-    glass_cache::render_cached(Slot::Island, px, screen_x, screen_y, w, h, body_h.min(h), radius_px, square_top, &style, true, false)
+    glass_cache::render_cached(Slot::Island, px, screen_x, screen_y, w, h, body_h.min(h), radius_px, square_top, open_bottom, &style, false)
+}
+
+fn colorref_to_argb(c: u32, a: u8) -> u32 {
+    ((a as u32) << 24) | ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF)
+}
+
+/// Pure inset bounds and corner diameter `(x, y, w, h, diameter)` for a Luna dock glass highlight tile.
+pub(crate) fn dock_tile_bounds(r: RECT, pad_x: i32, max_d: i32) -> (f32, f32, f32, f32, f32) {
+    let px = if r.right - r.left > 24 { pad_x.max(0) } else { 0 };
+    let (x, y) = ((r.left + px) as f32, r.top as f32);
+    let (w, h) = ((r.right - r.left - 2 * px).max(1) as f32, (r.bottom - r.top).max(1) as f32);
+    let d = (max_d as f32).min(w).min(h).max(2.0);
+    (x, y, w, h, d)
+}
+
+/// Draws a translucent frosted-glass squircle selection/hover tile onto the Luna glass dock.
+pub(crate) unsafe fn paint_dock_tile(dc: HDC, r: RECT, th: f32, ta: f32, tp: f32, att: bool, labeled: bool) {
+    let (th, ta, tp) = (th.clamp(0.0, 1.0), ta.clamp(0.0, 1.0), tp.clamp(0.0, 1.0));
+    if !att && !labeled && th <= 0.01 && ta <= 0.01 && tp <= 0.0 { return; }
+    let (x, y, w, h, d) = dock_tile_bounds(r, sc(2), sc(22));
+    if w <= 2.0 || h <= 2.0 { return; }
+    let accent = pal().accent;
+    let (fill_argb, rim_argb, rim_a) = if att {
+        (colorref_to_argb(accent, 92), colorref_to_argb(accent, 165), 165u8)
+    } else {
+        let base_a = if labeled { 14.0 } else { 0.0 };
+        let fill_a = (base_a + th * 30.0 + ta * 36.0 + tp * 54.0).clamp(0.0, 118.0) as u8;
+        let fill_c = mix(0xFF_FFFF, accent, (0.22 * ta + 0.55 * tp).clamp(0.0, 0.72));
+        let ra = (th * 54.0 + ta * 88.0 + tp * 70.0).clamp(0.0, 145.0) as u8;
+        let rim_c = mix(0xFF_FFFF, accent, (0.28 * ta + 0.45 * tp).clamp(0.0, 0.75));
+        (colorref_to_argb(fill_c, fill_a), colorref_to_argb(rim_c, ra), ra)
+    };
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() { return; }
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+    let mut path: *mut GpPath = null_mut();
+    GdipCreatePath(FillModeAlternate, &mut path);
+    let (ix, iy, iw, ih) = (x + 0.5, y + 0.5, (w - 1.0).max(1.0), (h - 1.0).max(1.0));
+    let id = d.min(iw).min(ih).max(1.0);
+    GdipAddPathArc(path, ix, iy, id, id, 180.0, 90.0);
+    GdipAddPathArc(path, ix + iw - id, iy, id, id, 270.0, 90.0);
+    GdipAddPathArc(path, ix + iw - id, iy + ih - id, id, id, 0.0, 90.0);
+    GdipAddPathArc(path, ix, iy + ih - id, id, id, 90.0, 90.0);
+    GdipClosePathFigure(path);
+    let mut br: *mut GpSolidFill = null_mut();
+    GdipCreateSolidFill(fill_argb, &mut br);
+    if !br.is_null() {
+        GdipFillPath(g, br as *mut GpBrush, path);
+        GdipDeleteBrush(br as *mut GpBrush);
+    }
+    if rim_a >= 8 {
+        let mut pen: *mut GpPen = null_mut();
+        GdipCreatePen1(rim_argb, 1.0, UnitPixel, &mut pen);
+        if !pen.is_null() {
+            windows_sys::Win32::Graphics::GdiPlus::GdipDrawPath(g, pen, path);
+            GdipDeletePen(pen);
+        }
+    }
+    GdipDeletePath(path);
+    GdipDeleteGraphics(g);
 }
 
 #[cfg(test)]
@@ -86,6 +148,16 @@ mod tests {
 
     const PNG_CLSID: GUID = GUID::from_u128(0x557CF406_1A04_11D3_9A73_0000F81EF32E);
     const PIXEL_FMT_32BPP_PARGB: i32 = 0x000E_200B;
+
+    #[test]
+    fn dock_tile_bounds_and_colorref_swap() {
+        let r = RECT { left: 10, top: 6, right: 54, bottom: 52 };
+        assert_eq!(dock_tile_bounds(r, 2, 22), (12.0, 6.0, 40.0, 46.0, 22.0));
+        let narrow = RECT { left: 0, top: 0, right: 20, bottom: 30 };
+        assert_eq!(dock_tile_bounds(narrow, 2, 22), (0.0, 0.0, 20.0, 30.0, 20.0));
+        // COLORREF 0x00BBGGRR (R=0x11, G=0x22, B=0x33) -> ARGB 0xAA112233
+        assert_eq!(colorref_to_argb(0x0033_2211, 0xAA), 0xAA11_2233);
+    }
 
     #[test]
     fn render_glass_lens_refraction_snapshot() {

@@ -1,14 +1,4 @@
 //! Pure-Rust curved-corner optical glass lens renderer (2x downsample, integer 3-pass blur, PSD silver bevel rim).
-#![allow(unsafe_op_in_unsafe_fn)]
-use std::{mem::size_of, ptr::null_mut};
-use windows_sys::Win32::{
-    Foundation::HWND,
-    Graphics::{Dwm::DwmFlush, Gdi::*},
-    UI::WindowsAndMessaging::{
-        GetSystemMetrics, IsWindowVisible, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetWindowDisplayAffinity,
-    },
-};
 
 /// Optical parameters for a curved-corner Liquid Glass lens surface.
 #[derive(Clone, Copy, Debug)]
@@ -38,7 +28,7 @@ impl LensStyle {
         Self { tint_rgb, tint_alpha: ta, blur_radius: 8, bezel_px: 18.0, refract_px: 9.0, dispersion: 0.0, rim_strength: 1.0 }
     }
     pub const fn island() -> Self {
-        Self { tint_rgb: 0x0A0B0D, tint_alpha: 176, blur_radius: 8, bezel_px: 16.0, refract_px: 8.5, dispersion: 0.0, rim_strength: 0.98 }
+        Self { tint_rgb: 0x06070A, tint_alpha: 214, blur_radius: 10, bezel_px: 14.0, refract_px: 8.0, dispersion: 0.0, rim_strength: 0.88 }
     }
 }
 
@@ -50,27 +40,39 @@ pub fn capture_bounds(screen_x: i32, screen_y: i32, w: i32, h: i32, margin: i32,
     (sx, sy, (ex - sx).max(1), (ey - sy).max(1), screen_x - sx, screen_y - sy)
 }
 
-/// Exact signed distance and outward unit normal for a rounded box (or top-attached notch when `square_top`).
+/// Exact signed distance and outward unit normal for a rounded box with optional open top (`square_top`) and/or open bottom (`open_bottom`).
 #[inline]
-pub fn rounded_box_sdf(x: f32, y: f32, w: f32, h: f32, radius: f32, square_top: bool) -> (f32, f32, f32) {
+pub fn rounded_box_sdf_edges(x: f32, y: f32, w: f32, h: f32, radius: f32, square_top: bool, open_bottom: bool) -> (f32, f32, f32) {
     let hw = w * 0.5;
-    let r = radius.clamp(0.0, hw.min(if square_top { h } else { h * 0.5 }));
     let cx = x - hw;
-    let (qy, cy) = if square_top {
-        let (y_top, y_bot) = (-y, y - (h - r));
-        if y_bot < 0.0 && y_bot <= y_top { return (y_top, 0.0, -1.0); }
-        (y_bot, y_bot)
+    if square_top && open_bottom {
+        return (cx.abs() - hw, if cx >= 0.0 { 1.0 } else { -1.0 }, 0.0);
+    }
+    let r = radius.clamp(0.0, hw.min(if square_top || open_bottom { h } else { h * 0.5 }));
+    let (qy, cy, sy_fallback) = if square_top {
+        let qy = y - (h - r);
+        (qy, qy, 1.0)
+    } else if open_bottom {
+        let qy = r - y;
+        (qy, -qy, -1.0)
     } else {
         let cy = y - h * 0.5;
-        (cy.abs() - (h * 0.5 - r), cy)
+        (cy.abs() - (h * 0.5 - r), cy, if cy >= 0.0 { 1.0 } else { -1.0 })
     };
     let qx = cx.abs() - (hw - r);
     let (ox, oy) = (qx.max(0.0), qy.max(0.0));
     let outside = ox.hypot(oy);
     let d = outside + qx.max(qy).min(0.0) - r;
-    let (sx, sy) = (if cx >= 0.0 { 1.0 } else { -1.0 }, if square_top || cy >= 0.0 { 1.0 } else { -1.0 });
-    let (nx, ny) = if outside > 1e-4 { ((ox / outside) * sx, (oy / outside) * sy) } else if qx > qy { (sx, 0.0) } else { (0.0, sy) };
+    let sx = if cx >= 0.0 { 1.0 } else { -1.0 };
+    let sy = if square_top { 1.0 } else if open_bottom { -1.0 } else { sy_fallback };
+    let (nx, ny) = if outside > 1e-4 { ((ox / outside) * sx, (oy / outside) * sy) } else if qx > qy { (sx, 0.0) } else { (0.0, if square_top || open_bottom { sy } else if cy >= 0.0 { 1.0 } else { -1.0 }) };
     (d, nx, ny)
+}
+
+/// Exact signed distance and outward unit normal for a rounded box (or open-top notch when `square_top`).
+#[inline]
+pub fn rounded_box_sdf(x: f32, y: f32, w: f32, h: f32, radius: f32, square_top: bool) -> (f32, f32, f32) {
+    rounded_box_sdf_edges(x, y, w, h, radius, square_top, false)
 }
 
 #[inline]
@@ -164,11 +166,12 @@ fn bevel_spec(inside: f32, nx: f32, ny: f32, bezel: f32, rs: f32) -> (f32, f32) 
     (groove_mul, (hair + lip + halo) * rs)
 }
 
-/// Renders a luxury dark frosted glass pill lens over `backdrop` (`bw × bh`) aligned so `(0, 0)` maps to `(ox, oy)`.
+/// Renders a dark frosted glass lens over `backdrop` (`bw × bh`) aligned so `(0, 0)` maps to `(ox, oy)`,
+/// omitting the top bevel when `square_top` and the straight bottom bevel when `open_bottom`.
 #[allow(clippy::too_many_arguments)]
-pub fn render_lens_at(
+pub fn render_lens_at_edges(
     dst: &mut [u32], w: i32, h: i32, backdrop: &[u32], bw: i32, bh: i32,
-    ox: f32, oy: f32, radius: f32, square_top: bool, style: &LensStyle,
+    ox: f32, oy: f32, radius: f32, square_top: bool, open_bottom: bool, style: &LensStyle,
 ) {
     if w <= 0 || h <= 0 || bw <= 0 || bh <= 0 || dst.len() < (w * h) as usize || backdrop.len() < (bw * bh) as usize {
         return;
@@ -186,19 +189,21 @@ pub fn render_lens_at(
     let (tr, tg, tb) = (((style.tint_rgb >> 16) & 255) as f32, ((style.tint_rgb >> 8) & 255) as f32, (style.tint_rgb & 255) as f32);
     let ta = style.tint_alpha as f32 / 255.0;
     let (inv_ta, t_r, t_g, t_b) = (1.0 - ta, tr * ta, tg * ta, tb * ta);
-    let (bezel, wf, hf, inv_w, inv_h) = (style.bezel_px.max(4.0), w as f32, h as f32, 1.0 / w as f32, 1.0 / h as f32);
+    let bezel = style.bezel_px.min((h as f32 * 0.36).max(6.0)).max(4.0);
+    let (wf, hf, inv_w, inv_h) = (w as f32, h as f32, 1.0 / w as f32, 1.0 / h as f32);
     let (has_disp, rs) = (style.dispersion > 0.001, style.rim_strength);
+    let sheen_rs = if square_top { rs * 0.45 } else { rs };
 
     for y in 0..h {
         let (row, yf, ny_p) = ((y * w) as usize, y as f32 + 0.5, (y as f32 + 0.5) * inv_h);
         let by_h = (yf + oy) * 0.5 - 0.5;
         for x in 0..w {
             let xf = x as f32 + 0.5;
-            let (d, nx, ny) = rounded_box_sdf(xf, yf, wf, hf, radius, square_top);
+            let (d, nx, ny) = rounded_box_sdf_edges(xf, yf, wf, hf, radius, square_top, open_bottom);
             let cov = (-d + 0.5).clamp(0.0, 1.0);
             if cov <= 0.001 { dst[row + x as usize] = 0; continue; }
             let inside = (-d).max(0.0);
-            let sheen = upper_sheen(xf * inv_w, ny_p, rs);
+            let sheen = upper_sheen(xf * inv_w, ny_p, sheen_rs);
             if inside > bezel {
                 let (blr, blg, blb) = sample_bilinear(&blur_a, dwi, dhi, (xf + ox) * 0.5 - 0.5, by_h);
                 let (r, g, b) = ((blr * inv_ta + t_r + sheen).min(255.0), (blg * inv_ta + t_g + sheen).min(255.0), (blb * inv_ta + t_b + sheen).min(255.0));
@@ -232,66 +237,20 @@ pub fn render_lens_at(
     }
 }
 
+/// Renders a dark frosted glass pill lens over `backdrop` (`bw × bh`) aligned so `(0, 0)` maps to `(ox, oy)`.
+#[allow(clippy::too_many_arguments)]
+pub fn render_lens_at(
+    dst: &mut [u32], w: i32, h: i32, backdrop: &[u32], bw: i32, bh: i32,
+    ox: f32, oy: f32, radius: f32, square_top: bool, style: &LensStyle,
+) {
+    render_lens_at_edges(dst, w, h, backdrop, bw, bh, ox, oy, radius, square_top, false, style);
+}
+
 /// Renders an optical curved-corner glass lens over `backdrop` (`bw × bh` with symmetric `margin` around `0..w × 0..h`).
 #[allow(clippy::too_many_arguments)]
 pub fn render_lens(
     dst: &mut [u32], w: i32, h: i32, backdrop: &[u32], bw: i32, bh: i32,
     margin: i32, radius: f32, square_top: bool, style: &LensStyle,
 ) {
-    render_lens_at(dst, w, h, backdrop, bw, bh, margin as f32, margin as f32, radius, square_top, style);
-}
-
-/// Captures `(sx, sy, bw, bh)` from the screen while excluding visible `exclude` windows via `WDA_EXCLUDEFROMCAPTURE`.
-pub unsafe fn capture_screen_excluding(exclude: &[HWND], sx: i32, sy: i32, bw: i32, bh: i32) -> Option<Vec<u32>> {
-    if bw <= 0 || bh <= 0 { return None; }
-    let vis: Vec<HWND> = exclude.iter().copied().filter(|&h| !h.is_null() && IsWindowVisible(h) != 0).collect();
-    for &h in &vis { SetWindowDisplayAffinity(h, 0x11); }
-    if !vis.is_empty() { DwmFlush(); }
-    let scr = GetDC(null_mut());
-    let out = if !scr.is_null() {
-        let dc = CreateCompatibleDC(scr);
-        let mut bi: BITMAPINFO = std::mem::zeroed();
-        bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: bw, biHeight: -bh, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..std::mem::zeroed() };
-        let mut cap_bits = null_mut();
-        let bmp = CreateDIBSection(scr, &bi, DIB_RGB_COLORS, &mut cap_bits, null_mut(), 0);
-        let px = if !dc.is_null() && !bmp.is_null() && !cap_bits.is_null() {
-            let old = SelectObject(dc, bmp);
-            BitBlt(dc, 0, 0, bw, bh, scr, sx, sy, SRCCOPY);
-            GdiFlush();
-            let v = std::slice::from_raw_parts(cap_bits as *const u32, (bw * bh) as usize).to_vec();
-            SelectObject(dc, old);
-            Some(v)
-        } else { None };
-        if !bmp.is_null() { DeleteObject(bmp); }
-        if !dc.is_null() { DeleteDC(dc); }
-        ReleaseDC(null_mut(), scr);
-        px
-    } else { None };
-    for &h in &vis { SetWindowDisplayAffinity(h, 0); }
-    out
-}
-
-/// Captures behind `(screen_x, screen_y, w, h)` excluding `exclude` and renders a curved-corner lens into `bits`.
-#[allow(clippy::too_many_arguments)]
-pub unsafe fn paint_screen_glass_behind(
-    exclude: &[HWND], bits: *mut u32, w: i32, h: i32, screen_x: i32, screen_y: i32,
-    radius: f32, square_top: bool, style: &LensStyle,
-) -> bool {
-    if bits.is_null() || w <= 0 || h <= 0 { return false; }
-    let margin = (style.refract_px.ceil() as i32 + style.blur_radius).clamp(6, 28);
-    let virt = [GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)];
-    let (sx, sy, bw, bh, ox, oy) = capture_bounds(screen_x, screen_y, w, h, margin, virt);
-    let Some(backdrop) = capture_screen_excluding(exclude, sx, sy, bw, bh) else { return false };
-    let dst = std::slice::from_raw_parts_mut(bits, (w * h) as usize);
-    render_lens_at(dst, w, h, &backdrop, bw, bh, ox as f32, oy as f32, radius, square_top, style);
-    true
-}
-
-/// Captures the backdrop behind `(screen_x, screen_y, w, h)` and renders a curved-corner lens into `bits`.
-#[allow(clippy::too_many_arguments)]
-pub unsafe fn paint_screen_glass(
-    bits: *mut u32, w: i32, h: i32, screen_x: i32, screen_y: i32,
-    radius: f32, square_top: bool, style: &LensStyle,
-) -> bool {
-    paint_screen_glass_behind(&[], bits, w, h, screen_x, screen_y, radius, square_top, style)
+    render_lens_at_edges(dst, w, h, backdrop, bw, bh, margin as f32, margin as f32, radius, square_top, false, style);
 }

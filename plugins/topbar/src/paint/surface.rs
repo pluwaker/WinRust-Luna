@@ -247,17 +247,17 @@ pub(crate) fn bar_alpha() -> u8 { atmosphere::bar_alpha() }
 
 /// Vertical inset of the bar's buttons from the bar's top and bottom edges; the Windows 7 style is a little lower.
 pub(crate) fn bar_btn_inset() -> i32 {
-    sc(if win7() { 5 } else { 4 })
+    sc(if crate::luna::glass_bar::dock_glass_active() { 6 } else if win7() { 5 } else { 4 })
 }
 
 /// Corner radius of the bar's app buttons.
 pub(crate) fn bar_btn_rad() -> i32 {
-    sc(if win7() { 7 } else { 8 })
+    sc(if crate::luna::glass_bar::dock_glass_active() { 22 } else if win7() { 7 } else { 8 })
 }
 
 /// Distance from a button's bottom edge to the running-app mark.
 pub(crate) fn bar_mark_gap() -> i32 {
-    sc(if win7() { 3 } else { 4 })
+    sc(if crate::luna::glass_bar::dock_glass_active() { 5 } else if win7() { 3 } else { 4 })
 }
 
 /// Left padding of a labeled button and the gap between its icon and its label.

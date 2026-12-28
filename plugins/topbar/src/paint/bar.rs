@@ -106,16 +106,15 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
             let act = b.wins.contains(&fg);
             let att = !act && flash_phase() && flashing_in(&b.wins); // flashing: blinks until it is activated (#129)
             let (th, ta, tp) = (if lifted { 1.0 } else { hv(i as i32, hot == i as i32) }, hv(2000 + i as i32, act), press_t(i as i32));
-            if th > 0.01 || ta > 0.01 || tp > 0.0 {
-                let base = if labeled { mix(pal().bg, pal().text, 0.05) } else { pal().bg };
-                fill(dc, r, mix(mix(mix(base, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), rad);
-            } else if labeled || win98 || (win7_aero() && !b.wins.is_empty()) {
-                // 98 buttons are always raised; 7 puts a glass tile under every running app
-                let base = if win98 { pal().bg } else { mix(pal().bg, pal().text, 0.05) };
-                fill(dc, r, base, rad);
-            }
-            if att {
-                fill(dc, r, mix(pal().bg, pal().accent, 0.4), rad);
+            if luna_drawn { crate::luna::glass_bar::paint_dock_tile(dc, r, th, ta, tp, att, labeled); } else {
+                if th > 0.01 || ta > 0.01 || tp > 0.0 {
+                    let base = if labeled { mix(pal().bg, pal().text, 0.05) } else { pal().bg };
+                    fill(dc, r, mix(mix(mix(base, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), rad);
+                } else if labeled || win98 || (win7_aero() && !b.wins.is_empty()) {
+                    // 98 buttons are always raised; 7 puts a glass tile under every running app
+                    fill(dc, r, if win98 { pal().bg } else { mix(pal().bg, pal().text, 0.05) }, rad);
+                }
+                if att { fill(dc, r, mix(pal().bg, pal().accent, 0.4), rad); }
             }
             if i == 0 {
                 // Windows logo in four tiles, lit from the top left; grows a little on hover, squeezes on click
@@ -206,7 +205,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     let has_grp = net_slot() > 0 || vol_slot() > 0 || BAT.get().0 >= 0 || !devs.is_empty();
     let grp = RECT { left: tb.left + sc(lang_slot() + 2), top, right: tb.right, bottom: bot };
     let (tg, pg) = (hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I | DEV_I) || matches!(fly::open_kind(), Some(fly::Kind::Quick | fly::Kind::Volume | fly::Kind::Wifi))), press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)));
-    if has_grp && (tg > 0.01 || pg > 0.0) { fill(dc, grp, mix(mix(pal().bg, tray::hover::color(), tg), pal().accent, 0.5 * pg), sc(8)); }
+    if has_grp && (tg > 0.01 || pg > 0.0) { if luna_drawn { crate::luna::glass_bar::paint_dock_tile(dc, grp, tg, 0.0, pg, false, false); } else { fill(dc, grp, mix(mix(pal().bg, tray::hover::color(), tg), pal().accent, 0.5 * pg), sc(8)); } }
     SelectObject(dc, f_bold);
     if lang_slot() > 0 { paint_language(dc, cell(tb.left, sc(lang_slot())), pal().text); }
     let f_stat = symbol_font(status_sc(16), f_glyph);

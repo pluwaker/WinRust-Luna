@@ -81,7 +81,7 @@ pub(super) unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>, alert: 
     let inset = sc(1).max(1) as f32;
     let orig = screens::origin(crate::barmon::rect(), w, gap);
     let body_h = wave.map_or(h, |wv| (h as f32 - wv.drop_room).round().clamp(4.0, h as f32) as i32);
-    let island_glass = crate::luna::active() && !alert && crate::luna::glass_bar::paint_island_glass(hwnd, px, w, h, orig.x, orig.y, body_h, radius * 0.5, notch());
+    let island_glass = crate::luna::active() && !alert && h >= sc(16) && crate::luna::glass_bar::paint_island_glass(hwnd, px, w, h, orig.x, orig.y, body_h, radius * 0.5, notch(), wave.is_some());
     if !island_glass {
         px.fill(dib(line));
         let (iy, ih) = if notch() { (0.0, h as f32 - inset) } else { (inset, h as f32 - 2.0 * inset) };
