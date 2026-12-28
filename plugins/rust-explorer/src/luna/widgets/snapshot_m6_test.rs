@@ -15,9 +15,9 @@ use super::{
     super::{
         data::{media::LyricsStatus, photo_cache::CachedPhoto, sysmon::SysSnapshot},
         editor::drag_guide,
-        scenes::export::save_canvas_to_png,
     },
     render_lyrics, render_media, render_notes, render_sys_timer, render_weather,
+    snapshot_test::save_canvas_to_png,
     state::HitVisual,
     state_notes::NoteState,
     surface::{Canvas, Palette},

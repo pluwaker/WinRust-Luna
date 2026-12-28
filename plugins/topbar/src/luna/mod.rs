@@ -145,7 +145,6 @@ pub(crate) unsafe fn on_ipc(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
             island::update();
         }
         l::CMD_TIMER_DONE => island::on_timer_done(),
-        l::CMD_SCENE_RELOAD => {}
         _ => {}
     }
 }

@@ -1,4 +1,4 @@
-//! Offscreen rendering tests for all 11 M5 scenes (plus 3s silence freeze) and M5 widgets (`Cover`, `Spectrum`, `Custom`, `Event`, `Devices`).
+//! Offscreen rendering tests for M5 widgets (`Cover`, `Spectrum`, `Custom`, `Event`, `Devices`).
 #![allow(unsafe_op_in_unsafe_fn)]
 use std::{path::Path, sync::Arc};
 use winrust_common::luna::{
@@ -6,16 +6,13 @@ use winrust_common::luna::{
     audio_fft::{AudioStatus, NUM_BANDS, SpectrumFrame},
     builder,
     media::MediaSnapshot,
-    scenes::{SceneColorMode, SceneConfig, SceneId, SceneTarget},
 };
 use windows_sys::Win32::Graphics::GdiPlus::{GdiplusStartup, GdiplusStartupInput};
 
 use super::{
-    super::{
-        data::{photo_cache::CachedPhoto, sysmon::SysSnapshot},
-        scenes::{SceneRuntimeConfig, draw::resolve_colors, draw_extra::render_scene_frame, export::save_canvas_to_png, should_run_live},
-    },
+    super::data::{photo_cache::CachedPhoto, sysmon::SysSnapshot},
     render_m5,
+    snapshot_test::save_canvas_to_png,
     surface::{Canvas, Palette},
 };
 
@@ -47,52 +44,6 @@ fn has_non_blank_variance(c: &Canvas) -> bool {
         if lum >= 70 { bright_count += 1; }
     }
     diff_count > 64 && bright_count > 16
-}
-
-#[test]
-fn render_all_11_scenes_non_blank_and_silence_freeze() {
-    let _gp = ensure_gdiplus();
-    let frame = active_spectrum();
-    let out_dir = Path::new(r"d:\WinLoveOnRust\verification-shots\m5");
-
-    // 3s silence freeze & gating checks.
-    assert!(should_run_live(true, SceneTarget::Background, true, true, false, false, false));
-    assert!(!should_run_live(true, SceneTarget::Background, true, true, false, false, true), "must freeze after 3s silence");
-    assert!(!should_run_live(true, SceneTarget::Off, true, true, false, false, false));
-    assert!(!should_run_live(true, SceneTarget::Background, false, true, false, false, false));
-    assert!(!should_run_live(true, SceneTarget::Background, true, false, false, false, false));
-    assert!(!should_run_live(true, SceneTarget::Background, true, true, true, false, false));
-    assert!(!should_run_live(true, SceneTarget::Background, true, true, false, true, false));
-    assert!(!should_run_live(false, SceneTarget::Background, true, true, false, false, false));
-
-    let all_scenes = [
-        (SceneId::Loop, Some("scene-01-loop.png")),
-        (SceneId::Bars, Some("scene-02-bars.png")),
-        (SceneId::Halo, Some("scene-03-halo.png")),
-        (SceneId::Aurora, None),
-        (SceneId::Terrain, None),
-        (SceneId::WaveLine, None),
-        (SceneId::Vinyl, None),
-        (SceneId::Constellation, None),
-        (SceneId::Contours, None),
-        (SceneId::Matrix, None),
-        (SceneId::LyricLine, None),
-    ];
-
-    for (sid, save_name) in all_scenes {
-        let (w, h) = if save_name.is_some() { (1280, 720) } else { (480, 270) };
-        let c = Canvas::new(w, h, 96).expect("scene canvas");
-        let cfg = SceneRuntimeConfig {
-            base: SceneConfig { scene_id: sid, target: SceneTarget::Background, color_mode: SceneColorMode::Dual, intensity_pct: 90 },
-            audio_reactive: true, fps_limit: 30, sensitivity_pct: 120,
-        };
-        let colors = resolve_colors(&cfg.base, "pulse", Some(0x52B7FF), cfg.sensitivity_pct);
-        render_scene_frame(&c, sid, &cfg, &frame, 1.35, &colors, Some("Pulse · Luna M5"));
-        assert!(has_non_blank_variance(&c), "scene {:?} rendered blank", sid);
-        if let Some(name) = save_name {
-            save_canvas_to_png(&c, &out_dir.join(name)).expect("save scene png");
-        }
-    }
 }
 
 #[test]

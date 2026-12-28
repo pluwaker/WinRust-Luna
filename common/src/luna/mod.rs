@@ -27,7 +27,6 @@ pub mod media;
 pub mod media_prefs;
 pub mod presets;
 pub mod profiles;
-pub mod scenes;
 mod schema;
 mod schema_widget;
 pub mod stacks;
@@ -61,7 +60,6 @@ pub const CMD_MEDIA_OPEN_SOURCE: usize = 14;
 pub const CMD_MEDIA_NEXT_OUTPUT: usize = 15;
 pub const CMD_MEDIA_PIN_SOURCE: usize = 16;
 pub const CMD_TIMER_DONE: usize = 17;
-pub const CMD_SCENE_RELOAD: usize = 18;
 
 /// `%APPDATA%\WinRust\luna`.
 pub fn dir() -> Option<PathBuf> { std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("WinRust").join("luna")) }

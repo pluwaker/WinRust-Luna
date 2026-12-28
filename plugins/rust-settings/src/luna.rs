@@ -9,8 +9,6 @@ mod luna_island;
 mod luna_media;
 #[path = "luna_profiles.rs"]
 mod luna_profiles;
-#[path = "luna_scenes.rs"]
-mod luna_scenes;
 pub(crate) use luna_island::toggle as toggle_island;
 pub(crate) use luna_media::{cycle_lyrics_source, cycle_media_source, cycle_top_gap, toggle_trace};
 pub(crate) use luna_profiles::{
@@ -20,7 +18,6 @@ pub(crate) use luna_profiles::{
 #[cfg(test)]
 use luna_profiles::preset_label;
 use luna_profiles::PRESET_LUNA05;
-pub(crate) use luna_scenes::change as change_scene;
 
 fn heading() -> &'static str {
     t!("Профили рабочего стола", "Desktop profiles", ar: "ملفات تعريف سطح المكتب", ja: "デスクトップ プロファイル", pt: "Perfis da área de trabalho", zh: "桌面配置文件", es: "Perfiles de escritorio", de: "Desktop-Profile", fr: "Profils de bureau", tr: "Masaüstü profilleri", tw: "桌面設定檔", ko: "바탕 화면 프로필", uk: "Профілі робочого стола", pl: "Profile pulpitu")
@@ -159,7 +156,6 @@ fn build_rows(profile: &ln::Profile, status: &'static str, has_backup: bool) -> 
                 summary,
             ));
         }
-        out.extend(luna_scenes::rows(profile));
     }
     out
 }
@@ -219,8 +215,7 @@ pub(crate) fn restore_backup() {
 
 fn update_section(rows: &mut Vec<Row>, fresh: Vec<Row>) -> bool {
     let Some(i) = rows.iter().position(|r| matches!(r, Row::Header(s) if s == heading())) else { return false };
-    let scenes_h = luna_scenes::heading();
-    let end = rows[i + 1..].iter().position(|r| matches!(r, Row::Header(s) if s != scenes_h)).map_or(rows.len(), |off| i + 1 + off);
+    let end = rows[i + 1..].iter().position(|r| matches!(r, Row::Header(_))).map_or(rows.len(), |off| i + 1 + off);
     rows.splice(i..end, fresh);
     true
 }
@@ -386,8 +381,6 @@ mod tests {
         let mut page = vec![
             Row::Header(heading().into()),
             Row::Info("a".into(), "1".into()),
-            Row::Header(luna_scenes::heading().into()),
-            Row::Info("s".into(), "2".into()),
             Row::Header("Next".into()),
             Row::Info("keep".into(), "ok".into()),
         ];

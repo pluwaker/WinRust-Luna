@@ -163,6 +163,7 @@ fn draw_scrubber_and_transport(
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_now_playing(
     c: &Canvas, pal: &Palette, w: &WidgetInstance, snap: Option<&MediaSnapshot>,

@@ -8,6 +8,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use winrust_common::luna::island_state::{self, ReminderItem, TimerHudSnapshot};
 use winrust_common::luna::store::{self, WeatherCache, WeatherConfig};
 
+#[cfg(test)]
 pub(super) use scan::parse_steam_acf;
 
 #[derive(Clone, Debug, Default)]

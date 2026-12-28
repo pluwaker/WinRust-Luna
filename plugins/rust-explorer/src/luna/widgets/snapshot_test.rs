@@ -23,6 +23,12 @@ use super::{
     surface::{Canvas, Palette},
 };
 
+pub(super) fn save_canvas_to_png(c: &Canvas, path: &Path) -> Result<(), String> {
+    unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
+    save_canvas_png(c, path);
+    Ok(())
+}
+
 fn save_canvas_png(c: &Canvas, path: &Path) {
     if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
     let (w, h) = (c.w as u32, c.h as u32);

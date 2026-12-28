@@ -210,7 +210,6 @@ pub(super) unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
         Op::LunaProfileImport => luna::import_profile(_hwnd),
         Op::LunaProfileDelete => luna::delete_profile(),
         Op::LunaDockMagnify | Op::LunaDockMagnifyPct | Op::LunaDockGap => luna::change_dock(op),
-        Op::LunaSceneEnable | Op::LunaSceneId | Op::LunaSceneAudio | Op::LunaSceneFps | Op::LunaSceneColor | Op::LunaSceneSens | Op::LunaSceneBright | Op::LunaSceneSavePng | Op::LunaSceneReset => luna::change_scene(op),
         _ => {}
     }
 }

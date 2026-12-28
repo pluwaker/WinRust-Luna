@@ -184,6 +184,7 @@ fn draw_import_button(c: &Canvas, pal: &Palette, pad: i32, top: i32, body_h: i32
     hits.push(HitRegion { rect: btn, action: HitAction::LyricsImport });
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_lyrics(
     c: &Canvas, pal: &Palette, w: &WidgetInstance, snap: Option<&MediaSnapshot>,
