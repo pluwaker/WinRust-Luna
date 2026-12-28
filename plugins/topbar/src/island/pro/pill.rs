@@ -15,11 +15,11 @@ pub(super) fn pill_dims(kind: PillKind, snap: &MonitorSnapshot) -> (f32, f32) {
     match kind {
         PillKind::Hidden => (NUB.0, 4.0),
         PillKind::Idle => (210.0, 34.0),
-        PillKind::Music if snap.lyric_line.is_some() => (300.0, 38.0),
-        PillKind::Music => (248.0, 38.0),
+        PillKind::Music if snap.lyric_line.is_some() => (300.0, 44.0),
+        PillKind::Music => (252.0, 44.0),
         PillKind::Download => (258.0, 40.0),
-        PillKind::Timer => (166.0, 36.0),
-        PillKind::Reminder => (296.0, 40.0),
+        PillKind::Timer => (168.0, 40.0),
+        PillKind::Reminder => (298.0, 44.0),
         PillKind::Copied => (148.0, 34.0),
         PillKind::Rec => (144.0, 34.0),
         PillKind::Notif => (264.0, 38.0),
@@ -30,15 +30,24 @@ pub(super) fn pill_dims(kind: PillKind, snap: &MonitorSnapshot) -> (f32, f32) {
     }
 }
 
+fn content_h(kind: PillKind, h: i32, top_pad: i32, wave_on: bool) -> i32 {
+    if wave_on && matches!(kind, PillKind::Music | PillKind::Timer | PillKind::Reminder) {
+        (h - sc(6)).max(top_pad + 1)
+    } else {
+        h
+    }
+}
+
 /// Interactive buttons on collapsed pills (currently Reminder `+10 мин` snooze & `✓` dismiss).
 pub(super) fn pill_buttons(kind: PillKind, w: i32, h: i32, top_pad: i32) -> Vec<(RECT, PillBtn)> {
-    if kind != PillKind::Reminder || h < sc(24) {
+    let bh = content_h(kind, h, top_pad, crate::luna::media_source::island_wave());
+    if kind != PillKind::Reminder || bh < sc(24) {
         return Vec::new();
     }
-    let mid = top_pad + (h - top_pad) / 2;
-    let bh = sc(22);
-    let done = RECT { left: w - sc(32), top: mid - bh / 2, right: w - sc(10), bottom: mid + bh / 2 };
-    let snooze = RECT { left: done.left - sc(62), top: mid - bh / 2, right: done.left - sc(6), bottom: mid + bh / 2 };
+    let mid = top_pad + (bh - top_pad) / 2;
+    let bh_btn = sc(22);
+    let done = RECT { left: w - sc(32), top: mid - bh_btn / 2, right: w - sc(10), bottom: mid + bh_btn / 2 };
+    let snooze = RECT { left: done.left - sc(62), top: mid - bh_btn / 2, right: done.left - sc(6), bottom: mid + bh_btn / 2 };
     vec![(snooze, PillBtn::RemSnooze), (done, PillBtn::RemDone)]
 }
 
@@ -57,17 +66,14 @@ pub(super) unsafe fn draw_pill(
     accent: u32,
     wave_on: bool,
 ) {
-    let mid = top_pad + (h - top_pad) / 2;
+    let bh = content_h(kind, h, top_pad, wave_on);
+    let mid = top_pad + (bh - top_pad) / 2;
     match kind {
         PillKind::Hidden => {}
         PillKind::Idle => draw_idle(dc, w, h, top_pad, mid, snap, fonts, accent),
         PillKind::Music => {
             if let Some(md) = m {
-                draw_music(dc, w, h, top_pad, mid, md, snap.lyric_line.as_deref(), phase, fonts, accent);
-            }
-            if wave_on {
-                let amp = (sc(3) as f32) * (0.7 + 0.3 * (phase * 3.8).sin().abs());
-                draw_wave_bottom(dc, w, h, WAVE_CRIMSON, amp, phase, 235);
+                draw_music(dc, w, bh, top_pad, mid, md, snap.lyric_line.as_deref(), phase, fonts, accent);
             }
         }
         PillKind::Download => {
@@ -77,19 +83,12 @@ pub(super) unsafe fn draw_pill(
         }
         PillKind::Timer => {
             if let Some(ref tm) = snap.timer {
-                draw_timer(dc, w, h, top_pad, mid, tm, fonts);
-            }
-            if wave_on {
-                draw_wave_bottom(dc, w, h, WAVE_AMBER, 0.8, phase, 190);
+                draw_timer(dc, w, bh, top_pad, mid, tm, fonts);
             }
         }
         PillKind::Reminder => {
             if let Some(ref rem) = snap.reminder {
-                draw_reminder(dc, w, h, top_pad, mid, rem, fonts);
-            }
-            if wave_on {
-                let amp = (sc(2) as f32) * (0.6 + 0.4 * (phase * 2.5).sin().abs());
-                draw_wave_bottom(dc, w, h, WAVE_AMBER, amp, phase, 225);
+                draw_reminder(dc, w, bh, top_pad, mid, rem, fonts);
             }
         }
         PillKind::Copied => {
@@ -188,9 +187,7 @@ unsafe fn draw_idle(dc: HDC, w: i32, h: i32, top_pad: i32, mid: i32, snap: &Moni
 unsafe fn draw_music(dc: HDC, w: i32, h: i32, top_pad: i32, mid: i32, m: &crate::quick::Media, lyric: Option<&str>, phase: f32, fonts: &Fonts, accent: u32) {
     let art_s = sc(24).max(16);
     let art = RECT { left: sc(8), top: mid - art_s / 2, right: sc(8) + art_s, bottom: mid + art_s / 2 };
-    round_fill(dc, art, mix(OLED_BG, accent, 0.35), art_s as f32 * 0.55);
-    SelectObject(dc, fonts.glyph);
-    text(dc, G_NOTE, art, accent, DT_CENTER);
+    luna_view::draw_cover_or_badge(dc, art, &m.track_key, &m.cover_file, art_s as f32 * 0.55, OLED_BG, accent, fonts.glyph);
     equalizer(dc, w - sc(30), mid - sc(1), phase, WAVE_CRIMSON);
     SelectObject(dc, fonts.semi);
     let line = lyric.filter(|s| !s.is_empty()).unwrap_or(if m.title.is_empty() { "Music" } else { &m.title });

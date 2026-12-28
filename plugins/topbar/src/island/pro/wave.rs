@@ -1,12 +1,13 @@
 //! Anti-aliased wavy bottom border, `Spring1D` pill springs, and GDI+ primitives for Island Pro.
 
 use super::super::*;
+#[cfg(test)]
 use std::f32::consts::PI;
 use windows_sys::Win32::Graphics::GdiPlus::{
     GdipAddPathLine, GdipCreateLineBrush, GdipCreatePen1, GdipDeletePen, GdipDrawArc,
-    GdipDrawEllipse, GdipDrawLines, GdipDrawPath, GdipFillEllipse, GdipFillRectangle,
-    GpLineGradient, GpPen, PointF, LineCapRound, LineJoinRound, UnitPixel, WrapModeTileFlipX,
-    GdipSetPenEndCap, GdipSetPenLineJoin, GdipSetPenStartCap,
+    GdipDrawEllipse, GdipDrawPath, GdipFillEllipse, GdipFillRectangle,
+    GpLineGradient, GpPen, PointF, LineCapRound, UnitPixel, WrapModeTileFlipX,
+    GdipSetPenEndCap, GdipSetPenStartCap,
 };
 use winrust_common::luna::anim::Spring1D;
 
@@ -59,6 +60,7 @@ impl PillSprings {
 }
 
 /// Pure wave sample generator (in px) along `[x0..=x1]` for testing and GDI+ polyline drawing.
+#[cfg(test)]
 pub(super) fn wave_points(x0: f32, x1: f32, base_y: f32, amp: f32, phase: f32, step: f32) -> Vec<(f32, f32)> {
     let span = (x1 - x0).max(0.0);
     if span <= 1.0 {
@@ -75,46 +77,6 @@ pub(super) fn wave_points(x0: f32, x1: f32, base_y: f32, amp: f32, phase: f32, s
         out.push((x, y));
     }
     out
-}
-
-/// Draws the anti-aliased wavy bottom border (crimson while music plays, amber for alerts/reminders, subtle flat at rest).
-pub(super) unsafe fn draw_wave_bottom(dc: HDC, w: i32, h: i32, color: u32, amp_px: f32, phase: f32, alpha: u8) {
-    let margin = sc(16) as f32;
-    let x0 = margin.min(w as f32 * 0.25);
-    let x1 = (w as f32 - x0).max(x0 + 1.0);
-    let base_y = h as f32 - sc(2).max(2) as f32;
-    let pts_f = wave_points(x0, x1, base_y, amp_px.max(0.0), phase, sc(4).max(3) as f32);
-    if pts_f.len() < 2 {
-        return;
-    }
-    let mut g: *mut GpGraphics = null_mut();
-    if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
-        return;
-    }
-    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-    GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
-    let pts: Vec<PointF> = pts_f.iter().map(|&(x, y)| PointF { X: x, Y: y }).collect();
-    if amp_px > 0.2 {
-        let mut glow: *mut GpPen = null_mut();
-        GdipCreatePen1(argb(color, (alpha as u32 * 45 / 100) as u8), sc(5).max(3) as f32, UnitPixel, &mut glow);
-        if !glow.is_null() {
-            GdipSetPenLineJoin(glow, LineJoinRound);
-            GdipSetPenStartCap(glow, LineCapRound);
-            GdipSetPenEndCap(glow, LineCapRound);
-            GdipDrawLines(g, glow, pts.as_ptr(), pts.len() as i32);
-            GdipDeletePen(glow);
-        }
-    }
-    let mut pen: *mut GpPen = null_mut();
-    GdipCreatePen1(argb(color, alpha), sc(2).max(1) as f32, UnitPixel, &mut pen);
-    if !pen.is_null() {
-        GdipSetPenLineJoin(pen, LineJoinRound);
-        GdipSetPenStartCap(pen, LineCapRound);
-        GdipSetPenEndCap(pen, LineCapRound);
-        GdipDrawLines(g, pen, pts.as_ptr(), pts.len() as i32);
-        GdipDeletePen(pen);
-    }
-    GdipDeleteGraphics(g);
 }
 
 pub(super) unsafe fn draw_card(dc: HDC, r: RECT, fill_c: u32, stroke_c: u32, d: f32) {

@@ -111,9 +111,8 @@ pub(super) unsafe fn draw(
     let glow_c = if m.is_some_and(|x| x.playing) { WAVE_CRIMSON } else { accent };
     draw_radial_glow(dc, (player.left + sc(48)) as f32, (player.top + sc(48)) as f32, sc(82) as f32, glow_c, 165);
     let art = RECT { left: player.left + sc(14), top: player.top + sc(14), right: player.left + sc(70), bottom: player.top + sc(70) };
-    round_fill(dc, art, mix(OLED_BG, glow_c, 0.32), sc(16) as f32);
-    SelectObject(dc, fonts.art);
-    text(dc, G_NOTE, art, FG_WHITE, DT_CENTER);
+    let (tk, cf) = m.map_or(("", ""), |md| (md.track_key.as_str(), md.cover_file.as_str()));
+    luna_view::draw_cover_or_badge(dc, art, tk, cf, sc(16) as f32, OLED_BG, glow_c, fonts.art);
 
     let (title, artist, playing, pos, len) = match m {
         Some(md) => (

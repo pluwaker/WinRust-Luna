@@ -95,6 +95,7 @@ fn sample_media() -> crate::quick::Media {
         pos: 92_000,
         len: 244_000,
         at: crate::quick::wall_ms(),
+        track_key: "m6-test-track".into(),
         ..Default::default()
     }
 }
@@ -159,9 +160,9 @@ fn all_twelve_text_tools_work_and_reminder_buttons_fit() {
     let b64 = tab_text_note::apply_text_tool(10, "Luna").0;
     assert_eq!(tab_text_note::apply_text_tool(11, &b64).0, "Luna");
 
-    let btns = pill::pill_buttons(monitors::PillKind::Reminder, 296, 40, 0);
+    let btns = pill::pill_buttons(monitors::PillKind::Reminder, 298, 44, 0);
     assert_eq!(btns.len(), 2);
-    assert!(btns[0].0.right <= btns[1].0.left && btns[1].0.right <= 296);
+    assert!(btns[0].0.right <= btns[1].0.left && btns[1].0.right <= 298);
 }
 
 fn blit(dst: &mut [u32], dw: i32, dh: i32, src: &[u32], sw: i32, sh: i32, ox: i32, oy: i32) {
@@ -186,11 +187,15 @@ fn render_m6_verification_snapshots() {
     let media = sample_media();
 
     unsafe {
+        let _guard = shape_test::cover_test_lock();
+        let png = shape_test::make_sample_cover_png();
+        crate::luna::media_pub::seed_cover_bytes_for_test("m6-test-track", png);
         let fonts = island_fonts(1.0);
+        let backdrop = 0x0018_1D29u32;
 
-        // 1. Collapsed pill states composite (each pill rendered in its own DirectWrite frame!)
-        let (cw, ch) = (360i32, 360i32);
-        let mut pills_px = vec![0xFF0E_1015u32; (cw * ch) as usize];
+        // 1. Collapsed pill states composite with real wavy silhouette cutout & album cover
+        let (cw, ch) = (360i32, 384i32);
+        let mut pills_px = vec![0xFF00_0000 | backdrop; (cw * ch) as usize];
         let mut base = monitors::MonitorSnapshot {
             weather: Some(wcache.clone()),
             weather_cfg: Some(wcfg.clone()),
@@ -202,23 +207,20 @@ fn render_m6_verification_snapshots() {
             copied_until: 999999,
             ..Default::default()
         };
-        let cases: [(monitors::PillKind, bool); 6] = [
-            (monitors::PillKind::Idle, false),
-            (monitors::PillKind::Music, true),
-            (monitors::PillKind::Download, false),
-            (monitors::PillKind::Timer, false),
-            (monitors::PillKind::Reminder, false),
-            (monitors::PillKind::Copied, false),
+        let cases: [(monitors::PillKind, Option<(u32, f32, f32, u8)>); 6] = [
+            (monitors::PillKind::Idle, None),
+            (monitors::PillKind::Music, Some((wave::WAVE_CRIMSON, 4.0, 0.7, 240))),
+            (monitors::PillKind::Download, None),
+            (monitors::PillKind::Timer, Some((wave::WAVE_AMBER, 2.2, 0.5, 210))),
+            (monitors::PillKind::Reminder, Some((wave::WAVE_AMBER, 3.0, 0.9, 230))),
+            (monitors::PillKind::Copied, None),
         ];
         let mut y = 16;
-        for (kind, wave_on) in cases {
+        for (kind, wave_opt) in cases {
             let (pw, ph) = pill::pill_dims(kind, &base);
             let (pwi, phi) = (pw as i32, ph as i32);
-            let sub = with_surface(pwi, phi, |dc, w, h| {
-                let pr = RECT { left: 0, top: 0, right: w, bottom: h };
-                round_fill(dc, pr, wave::OLED_BG, h as f32);
-                wave::draw_rounded_stroke(dc, pr, wave::CARD_LINE, 1.0, h as f32, 220);
-                pill::draw_pill(dc, w, h, 0, kind, &base, Some(&media), 0.7, &fonts, accent, wave_on);
+            let sub = shape_test::render_masked_island(pwi, phi, phi as f32, backdrop, wave_opt, |dc, w, h| {
+                pill::draw_pill(dc, w, h, 0, kind, &base, Some(&media), 0.7, &fonts, accent, wave_opt.is_some());
             });
             blit(&mut pills_px, cw, ch, &sub, pwi, phi, (cw - pwi) / 2, y);
             y += phi + 18;
@@ -226,17 +228,20 @@ fn render_m6_verification_snapshots() {
         base.lyric_line = None;
         save_png(&dir.join("island-pills-m6.png"), cw, ch, &mut pills_px);
 
-        // 2. Expanded Tab 1 Home
+        // 2. Expanded Tab 1 Home with wavy bottom silhouette & album cover art
         let (dw, dh) = (tabs::DASH_W as i32, tabs::DASH_H as i32);
-        let mut home_px = with_surface(dw, dh, |dc, w, h| {
-            let shell = RECT { left: 0, top: 0, right: w, bottom: h };
-            round_fill(dc, shell, wave::OLED_BG, 34.0);
-            wave::draw_rounded_stroke(dc, shell, wave::CARD_LINE, 1.0, 34.0, 220);
-            tabs::draw_tab_bar(dc, w, 0, tabs::Tab::Home, 2, false, &fonts, accent);
-            let area = tabs::content_rect(w, h, 0);
-            tab_home::draw(dc, area, Some(&media), 0.8, 72, false, "Speakers", &fonts, accent, None);
-            wave::draw_wave_bottom(dc, w, h, wave::WAVE_CRIMSON, 3.0, 0.8, 235);
-        });
+        let mut home_px = shape_test::render_masked_island(
+            dw,
+            dh,
+            52.0,
+            backdrop,
+            Some((wave::WAVE_CRIMSON, 5.0, 0.8, 240)),
+            |dc, w, h| {
+                tabs::draw_tab_bar(dc, w, 0, tabs::Tab::Home, 2, false, &fonts, accent);
+                let area = tabs::content_rect(w, h, 0);
+                tab_home::draw(dc, area, Some(&media), 0.8, 72, false, "Speakers", &fonts, accent, None);
+            },
+        );
         save_png(&dir.join("island-home-m6.png"), dw, dh, &mut home_px);
 
         // 3. Expanded Tab 6 Weather + Tab 7 Controls stacked (separate DirectWrite frames!)

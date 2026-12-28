@@ -135,6 +135,11 @@ pub(crate) fn with_cover_bytes<R>(track_key: &str, f: impl FnOnce(&[u8]) -> R) -
     (k == track_key && !bytes.is_empty()).then(|| f(bytes))
 }
 
+#[cfg(test)]
+pub(crate) fn seed_cover_bytes_for_test(track_key: &str, bytes: Vec<u8>) {
+    if let Ok(mut g) = cover_cache().lock() { *g = Some((track_key.to_string(), bytes)); }
+}
+
 fn schedule_cover_retry(track_key: String) {
     crate::shared::spawn(move || {
         unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }

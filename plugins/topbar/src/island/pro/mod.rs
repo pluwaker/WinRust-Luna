@@ -12,6 +12,7 @@ mod input_actions;
 pub(super) mod monitors;
 mod monitors_scan;
 pub(super) mod pill;
+pub(super) mod shape;
 pub(super) mod tab_clip_shelf;
 pub(super) mod tab_home;
 pub(super) mod tab_text_note;
@@ -19,6 +20,8 @@ pub(super) mod tab_weather_ctrl;
 pub(super) mod tabs;
 pub(super) mod wave;
 
+#[cfg(test)]
+mod shape_test;
 #[cfg(test)]
 mod snapshot_m6_test;
 
@@ -181,10 +184,6 @@ pub(super) unsafe fn draw(
                 tab_weather_ctrl::draw_controls(dc, area, wifi, bt, dark, br, &snap, fonts, accent);
             }
         }
-        if wave_on && playing {
-            let amp = (sc(3) as f32) * (0.7 + 0.3 * (phase * 3.8).sin().abs());
-            wave::draw_wave_bottom(dc, w, h, wave::WAVE_CRIMSON, amp, phase, 235);
-        }
         return true;
     }
     if h >= sc(18) {
@@ -259,7 +258,7 @@ pub(super) fn step_springs(w: f32, h: f32, vw: f32, vh: f32, tw: f32, th: f32, d
 pub(super) fn wave_animating(playing: bool) -> bool {
     if !enabled() || !crate::luna::media_source::island_wave() { return false; }
     let snap = monitors::snapshot();
-    playing || snap.reminder.is_some() || snap.obs_rec
+    playing || snap.reminder.is_some() || snap.timer.is_some() || snap.obs_rec
 }
 
 pub(super) unsafe fn on_msg(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {

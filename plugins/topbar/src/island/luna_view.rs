@@ -18,7 +18,7 @@ const LUNA_PILL_H: f32 = 40.0;
 const LUNA_EXP: (f32, f32) = (304.0, 128.0);
 const LUNA_EXP_LYRICS: (f32, f32) = (304.0, 248.0);
 const G_LYRICS: &str = "\u{E8FD}";
-const COVER_CACHE_PX: i32 = 96;
+const COVER_CACHE_PX: i32 = 112;
 const PIXEL_FORMAT_32BPP_ARGB: i32 = 0x0026_200A;
 
 thread_local! {
@@ -82,44 +82,64 @@ pub(super) fn buttons(w: i32, _h: i32) -> Vec<(RECT, Btn)> {
     v
 }
 
-unsafe fn cached_cover_image(track_key: &str) -> *mut GpImage {
-    if track_key.is_empty() { return null_mut(); }
-    if let Some(ptr) = COVER_IMG.with_borrow(|c| c.as_ref().filter(|(k, _)| k == track_key).map(|(_, p)| *p)) {
+unsafe fn decode_cover_bitmap(bytes: &[u8]) -> Option<isize> {
+    if bytes.is_empty() { return None; }
+    let stream = SHCreateMemStream(Some(bytes))?;
+    let mut src: *mut GpImage = null_mut();
+    if GdipLoadImageFromStream(stream.as_raw() as _, &mut src) != 0 || src.is_null() { return None; }
+    let (mut sw, mut sh) = (0u32, 0u32);
+    GdipGetImageWidth(src, &mut sw);
+    GdipGetImageHeight(src, &mut sh);
+    let mut dst: *mut GpBitmap = null_mut();
+    let ok = sw > 0 && sh > 0 && GdipCreateBitmapFromScan0(COVER_CACHE_PX, COVER_CACHE_PX, 0, PIXEL_FORMAT_32BPP_ARGB, null(), &mut dst) == 0 && !dst.is_null();
+    if ok {
+        let mut g: *mut GpGraphics = null_mut();
+        if GdipGetImageGraphicsContext(dst as *mut GpImage, &mut g) == 0 && !g.is_null() {
+            GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
+            GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+            let side = sw.min(sh) as i32;
+            let (sx, sy) = ((sw as i32 - side) / 2, (sh as i32 - side) / 2);
+            GdipDrawImageRectRectI(g, src, 0, 0, COVER_CACHE_PX, COVER_CACHE_PX, sx, sy, side, side, 2, null(), 0, null_mut());
+            GdipDeleteGraphics(g);
+        }
+    }
+    GdipDisposeImage(src);
+    drop(stream);
+    ok.then_some(dst as isize)
+}
+
+pub(super) unsafe fn cached_cover_image(track_key: &str, cover_file: &str) -> *mut GpImage {
+    if track_key.is_empty() {
+        if let Some((_, old)) = COVER_IMG.with_borrow_mut(Option::take) {
+            if old != 0 { GdipDisposeImage(old as *mut GpImage); }
+        }
+        return null_mut();
+    }
+    if let Some(ptr) = COVER_IMG.with_borrow(|c| c.as_ref().filter(|(k, p)| k == track_key && *p != 0).map(|(_, p)| *p)) {
         return ptr as *mut GpImage;
     }
     if let Some((_, old)) = COVER_IMG.with_borrow_mut(Option::take) {
         if old != 0 { GdipDisposeImage(old as *mut GpImage); }
     }
-    let created = media_pub::with_cover_bytes(track_key, |bytes| {
-        let stream = SHCreateMemStream(Some(bytes))?;
-        let mut src: *mut GpImage = null_mut();
-        if GdipLoadImageFromStream(stream.as_raw() as _, &mut src) != 0 || src.is_null() { return None; }
-        let (mut sw, mut sh) = (0u32, 0u32);
-        GdipGetImageWidth(src, &mut sw);
-        GdipGetImageHeight(src, &mut sh);
-        let mut dst: *mut GpBitmap = null_mut();
-        let ok = sw > 0 && sh > 0 && GdipCreateBitmapFromScan0(COVER_CACHE_PX, COVER_CACHE_PX, 0, PIXEL_FORMAT_32BPP_ARGB, null(), &mut dst) == 0 && !dst.is_null();
-        if ok {
-            let mut g: *mut GpGraphics = null_mut();
-            if GdipGetImageGraphicsContext(dst as *mut GpImage, &mut g) == 0 && !g.is_null() {
-                GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
-                GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-                let side = sw.min(sh) as i32;
-                let (sx, sy) = ((sw as i32 - side) / 2, (sh as i32 - side) / 2);
-                GdipDrawImageRectRectI(g, src, 0, 0, COVER_CACHE_PX, COVER_CACHE_PX, sx, sy, side, side, 2, null(), 0, null_mut());
-                GdipDeleteGraphics(g);
-            }
-        }
-        GdipDisposeImage(src);
-        drop(stream);
-        ok.then_some(dst as isize)
-    }).flatten().unwrap_or(0);
-    COVER_IMG.with_borrow_mut(|c| *c = Some((track_key.to_string(), created)));
+    let created = media_pub::with_cover_bytes(track_key, |bytes| decode_cover_bitmap(bytes))
+        .flatten()
+        .or_else(|| {
+            if cover_file.is_empty() { return None; }
+            let path = winrust_common::luna::media::media_cover_path(cover_file)?;
+            let bytes = std::fs::read(path).ok()?;
+            decode_cover_bitmap(&bytes)
+        })
+        .unwrap_or(0);
+    // Never negative-cache misses so delayed thumbnails render immediately once ready.
+    if created != 0 {
+        COVER_IMG.with_borrow_mut(|c| *c = Some((track_key.to_string(), created)));
+    }
     created as *mut GpImage
 }
 
-unsafe fn draw_cover_or_badge(dc: HDC, r: RECT, track_key: &str, radius_d: f32, bg: u32, accent: u32, art_font: HFONT) {
-    let img = cached_cover_image(track_key);
+#[allow(clippy::too_many_arguments)]
+pub(super) unsafe fn draw_cover_or_badge(dc: HDC, r: RECT, track_key: &str, cover_file: &str, radius_d: f32, bg: u32, accent: u32, art_font: HFONT) {
+    let img = cached_cover_image(track_key, cover_file);
     let (w, h) = (r.right - r.left, r.bottom - r.top);
     if !img.is_null() && w > 0 && h > 0 {
         let mut g: *mut GpGraphics = null_mut();
@@ -156,7 +176,7 @@ fn track_title(m: &crate::quick::Media) -> &str {
 unsafe fn draw_compact_pill(dc: HDC, w: i32, h: i32, top_pad: i32, mid: i32, m: &crate::quick::Media, phase: f32, fonts: &Fonts, (bg, white, _, accent): (u32, u32, u32, u32)) {
     let art_s = sc(26).max(16);
     let art = RECT { left: sc(7), top: mid - art_s / 2, right: sc(7) + art_s, bottom: mid - art_s / 2 + art_s };
-    draw_cover_or_badge(dc, art, &m.track_key, art_s as f32 * 0.65, bg, accent, fonts.glyph);
+    draw_cover_or_badge(dc, art, &m.track_key, &m.cover_file, art_s as f32 * 0.65, bg, accent, fonts.glyph);
     equalizer(dc, w - sc(30), mid, phase, accent);
     SelectObject(dc, fonts.semi);
     text(dc, track_title(m), RECT { left: art.right + sc(9), top: top_pad, right: w - sc(36), bottom: h }, white, DT_LEFT);
@@ -169,7 +189,7 @@ unsafe fn draw_expanded_player(dc: HDC, w: i32, h: i32, top_pad: i32, m: &crate:
         round_fill(dc, *r, wash(0.08), sc(20) as f32);
     }
     let art = RECT { left: sc(14), top: top_pad + sc(12), right: sc(54), bottom: top_pad + sc(52) };
-    draw_cover_or_badge(dc, art, &m.track_key, sc(18) as f32, bg, accent, fonts.art);
+    draw_cover_or_badge(dc, art, &m.track_key, &m.cover_file, sc(18) as f32, bg, accent, fonts.art);
     let right = w - sc(if m.playing { 44 } else { 16 });
     SelectObject(dc, fonts.title);
     text(dc, track_title(m), RECT { left: sc(64), top: top_pad + sc(13), right, bottom: top_pad + sc(32) }, white, DT_LEFT);

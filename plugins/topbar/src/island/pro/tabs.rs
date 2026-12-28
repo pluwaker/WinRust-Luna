@@ -4,7 +4,7 @@ use super::super::*;
 use super::wave::*;
 
 pub(super) const DASH_W: f32 = 640.0;
-pub(super) const DASH_H: f32 = 310.0;
+pub(super) const DASH_H: f32 = 318.0;
 pub(super) const TAB_BAR_H: i32 = 38;
 pub(super) const PAD: i32 = 14;
 
@@ -76,7 +76,7 @@ pub(super) fn content_rect(w: i32, h: i32, top_pad: i32) -> RECT {
         left: sc(PAD),
         top: top_pad + sc(TAB_BAR_H + 6),
         right: w - sc(PAD),
-        bottom: h - sc(12),
+        bottom: h - sc(18),
     }
 }
 
