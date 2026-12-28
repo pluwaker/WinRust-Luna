@@ -105,6 +105,7 @@ pub(crate) struct Canvas {
     pub w: i32,
     pub h: i32,
     pub dpi: u32,
+    pub screen_pos: Option<(i32, i32)>,
 }
 
 impl Drop for Canvas {
@@ -139,9 +140,11 @@ impl Canvas {
             ReleaseDC(ptr::null_mut(), screen);
             if dc.is_null() { DeleteObject(bmp as HGDIOBJ); return None; }
             let old = SelectObject(dc, bmp as HGDIOBJ);
-            Some(Self { dc, bmp, old, bits: bits.cast::<u32>(), w, h, dpi: dpi.max(96) })
+            Some(Self { dc, bmp, old, bits: bits.cast::<u32>(), w, h, dpi: dpi.max(96), screen_pos: None })
         }
     }
+
+    pub(crate) fn set_screen_pos(&mut self, x: i32, y: i32) { self.screen_pos = Some((x, y)); }
 
     pub(crate) fn px(&self, dip: i32) -> i32 { dip_to_px(dip, self.dpi) }
 
@@ -162,7 +165,10 @@ impl Canvas {
         let stroke = self.px(1).max(1) as f32;
         let rad = self.px(radius_dip) as f32;
         let (rw, rh) = ((self.w as f32 - stroke).max(1.0), (self.h as f32 - stroke).max(1.0));
-        self.fill_round_rect(0.5 * stroke, 0.5 * stroke, rw, rh, rad, pal.bg_argb);
+        let drew_glass = is_transparency_enabled() && !is_high_contrast() && self.screen_pos.is_some_and(|(sx, sy)| unsafe {
+            winrust_common::luna::glass_lens::paint_screen_glass(self.bits, self.w, self.h, sx, sy, rad, false, &winrust_common::luna::glass_lens::LensStyle::widget_glass())
+        });
+        if !drew_glass { self.fill_round_rect(0.5 * stroke, 0.5 * stroke, rw, rh, rad, pal.bg_argb); }
         self.stroke_round_rect(0.5 * stroke, 0.5 * stroke, rw, rh, rad, stroke, pal.rim_argb);
     }
 

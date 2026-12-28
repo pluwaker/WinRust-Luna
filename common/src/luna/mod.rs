@@ -17,6 +17,8 @@ pub mod audio_fft;
 pub mod backup;
 pub mod builder;
 pub mod free_layout;
+pub mod glass_lens;
+#[cfg(test)] mod glass_lens_test;
 pub mod grid;
 pub mod grid_ops;
 pub mod island_state;

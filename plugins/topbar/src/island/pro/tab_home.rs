@@ -140,7 +140,7 @@ pub(super) unsafe fn draw(
     SelectObject(dc, fonts.small);
     text(dc, artist, RECT { left: art.right + sc(12), top: player.top + sc(40), right: player.right - sc(44), bottom: player.top + sc(60) }, if lyric_line.is_some() { glow_c } else { FG_DIM }, DT_LEFT);
     if playing {
-        equalizer(dc, player.right - sc(36), player.top + sc(38), phase, accent);
+        super::viz::draw_equalizer(dc, player.right - sc(36), player.top + sc(38), phase, accent);
     }
 
     // Seek bar

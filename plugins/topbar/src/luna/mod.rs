@@ -7,6 +7,7 @@ use winrust_common::luna::{layout, presets, tokens};
 mod capsule;
 mod capsule_draw;
 pub(crate) mod dock_fx;
+pub(crate) mod glass_bar;
 mod hit;
 mod media_cover;
 pub(crate) mod media_pub;

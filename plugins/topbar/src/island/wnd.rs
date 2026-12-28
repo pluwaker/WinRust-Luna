@@ -174,7 +174,8 @@ pub(super) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
         }
         WM_TIMER if wp == SNIP_TIMER => {
             KillTimer(h, SNIP_TIMER);
-            PostMessageW(BAR.load(Relaxed) as HWND, SNIP, 1, 0); // follow the PrtSc capture preference
+            let packed = PENDING_SNIP.swap(0, Relaxed);
+            if packed != 0 { PostMessageW(BAR.load(Relaxed) as HWND, SNIP, packed >> 8, (packed & 0xFF) as LPARAM); } else { PostMessageW(BAR.load(Relaxed) as HWND, SNIP, 1, 0); }
             0
         }
         WM_AGENT => {

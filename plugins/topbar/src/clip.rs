@@ -2,7 +2,8 @@
 //! (Pen, Box, Arrow, Blur, conditional Undo), resizable floating Pin preview, external Edit, Save, Upload, and Copy.
 //! Switched to Video (or opened so by Win+Shift+R) the selection is recorded instead: `rec.rs` takes over from there.
 //! Runs on its own thread and message loop so a busy bar cannot stall it.
-mod text;
+mod text; mod qr;
+#[cfg(test)] mod qr_test;
 mod text_tool;
 pub(crate) mod toolbar;
 mod ui;
@@ -40,7 +41,8 @@ fn can_pin(selected: bool, video: bool, busy: bool) -> bool {
 
 pub(crate) use actions::text_notice;
 pub(crate) use lens::color_notice;
-pub(crate) use capture::run;
+pub(crate) use capture::{run, start_tool};
+pub(crate) use qr::qr_notice;
 use draw::{current_sel_bar, current_top_bar, draw_rrect};
 use self::ui::{DragKind, Handle, Mode, Rect, RectF, SelAction, SelBarLayout, Stroke, Tool, ToolGroup, TopAction, TopBarLayout};
 use super::shotup::Expiry;
@@ -94,6 +96,7 @@ pub(in crate::clip) struct St {
     pub(in crate::clip) h: i32,
     pub(in crate::clip) scale: f32,
     pub(in crate::clip) mode: Mode,
+    pub(in crate::clip) quick: u8,
     pub(in crate::clip) video: bool, // record the selection instead of taking a picture of it
     pub(in crate::clip) mon: Rect,   // the monitor the pointer was on: what Full records (all of them at once would be too much for a video)
     pub(in crate::clip) film: Option<(Rect, isize)>, // record this once the overlay is gone, with this window (0: none) brought forward

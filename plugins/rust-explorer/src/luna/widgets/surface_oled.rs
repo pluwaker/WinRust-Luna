@@ -111,7 +111,10 @@ pub(crate) fn draw_oled_card_bg(
     let stroke = c.px(1).max(1) as f32;
     let rad = c.px(tokens::WIDGET_RADIUS) as f32;
     let (rw, rh) = ((c.w as f32 - stroke).max(1.0), (c.h as f32 - stroke).max(1.0));
-    c.fill_round_rect(0.5 * stroke, 0.5 * stroke, rw, rh, rad, tokens::argb(OLED_BG_RGB, 246));
+    let drew_glass = super::surface::is_transparency_enabled() && c.screen_pos.is_some_and(|(sx, sy)| unsafe {
+        winrust_common::luna::glass_lens::paint_screen_glass(c.bits, c.w, c.h, sx, sy, rad, false, &winrust_common::luna::glass_lens::LensStyle::widget_oled())
+    });
+    if !drew_glass { c.fill_round_rect(0.5 * stroke, 0.5 * stroke, rw, rh, rad, tokens::argb(OLED_BG_RGB, 246)); }
     if let Some(rgb) = glow_rgb {
         let boost = (glow_alpha as f32 * (1.0 + hover_t.clamp(0.0, 1.0) * 0.35)).round().clamp(0.0, 180.0) as u8;
         let rx = (c.w as f32 * 0.78).max(48.0);

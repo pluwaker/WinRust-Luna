@@ -17,15 +17,12 @@ pub(super) unsafe fn run_dock(i: usize) {
 pub(super) unsafe fn run_action(host: HWND, i: usize) {
     let bar = BAR.load(Relaxed) as HWND;
     match i {
-        0 | 2 | 3 | 4 => {
+        0 | 1 | 2 | 3 | 4 => {
+            let packed = match i { 0 => (17 << 8) | 1, 1 => 16 << 8, 2 => (17 << 8) | 2, 3 => (17 << 8) | 3, _ => (17 << 8) | 4 };
+            PENDING_SNIP.store(packed, Relaxed);
             ST.with_borrow_mut(|s| { s.fold(); s.out_until = now() + 500; });
             screens::hide(host);
             SetTimer(host, SNIP_TIMER, 120, None);
-        }
-        1 => {
-            ST.with_borrow_mut(|s| { s.fold(); s.out_until = now() + 500; });
-            screens::hide(host);
-            PostMessageW(bar, SNIP, 1, 0);
         }
         5 => {
             if let Some(txt) = crate::hist::get_text_capped(bar, 100_000) {

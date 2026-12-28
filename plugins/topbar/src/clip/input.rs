@@ -10,6 +10,7 @@ pub(super) unsafe fn on_lbutton_down(hw: HWND, lp: LPARAM) -> LRESULT {
         InvalidateRect(hw, null(), 0);
     }
     let pt = ((lp & 0xffff) as i16 as i32, ((lp >> 16) & 0xffff) as i16 as i32);
+    if quick_click(hw) { return 0; }
     if super::wnd::click_upload_menu(hw, pt) { return 0; }
     let (in_top, top_hit) = ST.with_borrow(|slot| {
         slot.as_ref().map_or((false, None), |s| {
@@ -254,7 +255,7 @@ pub(super) unsafe fn on_mouse_move(hw: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT 
 
 pub(super) unsafe fn on_lbutton_up(hw: HWND) -> LRESULT {
     if !wnd::rbtn_cancel_armed() { ReleaseCapture(); }
-    let (mut changed, mut start_anim, mut auto_complete) = (false, false, false);
+    let (mut changed, mut start_anim, mut auto_complete, mut qdone) = (false, false, false, false);
     ST.with_borrow_mut(|slot| {
         let Some(s) = slot.as_mut() else { return };
         if s.top_pressed {
@@ -263,35 +264,20 @@ pub(super) unsafe fn on_lbutton_up(hw: HWND) -> LRESULT {
             start_anim = true;
             changed = true;
         }
-        if s.sel_pressed {
-            s.sel_pressed = false;
-            s.sel_press_anim = Some((press_width_scale(s.sel_press_anim), 1.0, Instant::now()));
-            start_anim = true;
-            changed = true;
-        }
-        if s.active_stroke.as_ref().is_some_and(|st| !matches!(st.stroke, Stroke::Text(..))) {
-            let st = s.active_stroke.take().unwrap();
-            s.undone.clear();
-            s.strokes.push(st);
-            changed = true;
-            return;
-        }
+        if s.sel_pressed { s.sel_pressed = false; s.sel_press_anim = Some((press_width_scale(s.sel_press_anim), 1.0, Instant::now())); start_anim = true; changed = true; }
+        if s.active_stroke.as_ref().is_some_and(|st| !matches!(st.stroke, Stroke::Text(..))) { let st = s.active_stroke.take().unwrap(); s.undone.clear(); s.strokes.push(st); changed = true; return; }
         if let Some(drag) = s.drag.take() {
             if matches!(drag, DragKind::PendingNew(..)) { return; }
-            if s.sel.is_some_and(|r| r.w() < 12 || r.h() < 12) {
-                s.sel = None;
-                s.sel_bar_at = None;
-            } else if s.sel.is_some() {
-                if matches!(drag, DragKind::New(..)) && auto_copy_on(s.video) {
-                    auto_complete = true;
-                } else {
-                    s.sel_bar_at = Some(Instant::now());
-                    start_anim = true;
-                }
+            if s.sel.is_some_and(|r| r.w() < 12 || r.h() < 12) { s.sel = None; s.sel_bar_at = None; }
+            else if s.sel.is_some() {
+                if matches!(drag, DragKind::New(..)) && matches!(s.quick, 2 | 3) { qdone = true; }
+                else if matches!(drag, DragKind::New(..)) && auto_copy_on(s.video) { auto_complete = true; }
+                else { s.sel_bar_at = Some(Instant::now()); start_anim = true; }
             }
             changed = true;
         }
     });
+    if qdone && quick_finish(hw) { return 0; }
     if auto_complete { complete(hw, CompleteKind::AutoCopy); return 0; }
     if start_anim { SetTimer(hw, ANIM_TIMER, ANIM_TICK_MS, None); }
     if changed { InvalidateRect(hw, null(), 0); }

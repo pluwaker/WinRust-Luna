@@ -53,6 +53,7 @@ pub(crate) fn window_hwnd() -> isize { HWND_ISL.load(Relaxed) }
 const CLASS: &str = "topbar_island";
 const TIMER: usize = 1;
 const SNIP_TIMER: usize = 2; // the screenshot starts once the island is off the screen
+pub(super) static PENDING_SNIP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0); // (wp << 8) | lp for SNIP_TIMER
 const FRAME_MS: u32 = 16;
 const WATCH_MS: u32 = 100; // at rest: the pointer, the volume and the timer are looked at this often; nothing is drawn
 const POLL_MS: u64 = 1500; // an open island reads the media at least this often, whatever moves (the events below are faster)

@@ -45,7 +45,7 @@ fn state() -> &'static Mutex<SharedState> {
     STATE.get_or_init(|| Mutex::new(SharedState::new()))
 }
 
-fn reconcile_worker(st: &mut SharedState) {
+fn reconcile_worker(st: &mut SharedState) -> Option<JoinHandle<()>> {
     let want_run = st.subscribers > 0 && !st.suspended;
     if want_run && st.worker.is_none() {
         let stop = Arc::new(AtomicBool::new(false));
@@ -53,16 +53,17 @@ fn reconcile_worker(st: &mut SharedState) {
         st.frame.status = AudioStatus::Running;
         st.stop = Some(stop);
         st.worker = Some(thread::spawn(move || capture_loop(stop_t)));
+        None
     } else if !want_run {
         if let Some(stop) = st.stop.take() { stop.store(true, Ordering::Release); }
-        if let Some(handle) = st.worker.take() {
-            // Release lock? Called only from drop/suspend where join is brief (~10-20ms).
-            let _ = handle.join();
-        }
+        let handle = st.worker.take();
         st.frame = SpectrumFrame {
             status: if st.suspended { AudioStatus::Suspended } else { AudioStatus::Idle },
             ..SpectrumFrame::default()
         };
+        handle
+    } else {
+        None
     }
 }
 
@@ -171,9 +172,11 @@ unsafe fn run_loopback(stop: &AtomicBool) -> windows::core::Result<()> {
                 analyzer.process_samples(&mono, dt_ms)
             };
             let _ = unsafe { capture.ReleaseBuffer(frames) };
+            if stop.load(Ordering::Acquire) { break; }
             if let Ok(mut st) = state().lock() { st.frame = frame; }
         }
         if !got_audio {
+            if stop.load(Ordering::Acquire) { break; }
             let frame = analyzer.process_samples(&[], 16.0);
             if let Ok(mut st) = state().lock() { st.frame = frame; }
         }
@@ -192,10 +195,11 @@ impl AudioSubscription {
 
 impl Drop for AudioSubscription {
     fn drop(&mut self) {
-        if let Ok(mut st) = state().lock() {
+        let handle = state().lock().ok().and_then(|mut st| {
             st.subscribers = st.subscribers.saturating_sub(1);
-            reconcile_worker(&mut st);
-        }
+            reconcile_worker(&mut st)
+        });
+        if let Some(h) = handle { let _ = h.join(); }
     }
 }
 
@@ -205,18 +209,21 @@ impl AudioAnalyzer {
     pub fn subscribe() -> AudioSubscription {
         if let Ok(mut st) = state().lock() {
             st.subscribers = st.subscribers.saturating_add(1);
-            reconcile_worker(&mut st);
+            let _ = reconcile_worker(&mut st);
         }
         AudioSubscription { _private: () }
     }
 
     pub fn set_suspended(suspended: bool) {
-        if let Ok(mut st) = state().lock() {
+        let handle = state().lock().ok().and_then(|mut st| {
             if st.suspended != suspended {
                 st.suspended = suspended;
-                reconcile_worker(&mut st);
+                reconcile_worker(&mut st)
+            } else {
+                None
             }
-        }
+        });
+        if let Some(h) = handle { let _ = h.join(); }
     }
 
     pub fn snapshot() -> SpectrumFrame {
@@ -229,5 +236,44 @@ impl AudioAnalyzer {
 
     pub fn subscriber_count() -> usize {
         state().lock().map(|st| st.subscribers).unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn stop_never_deadlocks_under_lock_contention() {
+        let shared = Arc::new(Mutex::new(SharedState::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_t = Arc::clone(&stop);
+        let shared_t = Arc::clone(&shared);
+        let handle = thread::spawn(move || {
+            while !stop_t.load(Ordering::Acquire) {
+                if let Ok(mut st) = shared_t.lock() {
+                    st.frame.rms = 0.5;
+                }
+                thread::yield_now();
+            }
+            if let Ok(mut st) = shared_t.lock() {
+                st.frame.status = AudioStatus::Idle;
+            }
+        });
+        {
+            let mut st = shared.lock().unwrap();
+            st.subscribers = 0;
+            st.stop = Some(stop);
+            st.worker = Some(handle);
+        }
+        let t0 = Instant::now();
+        let join_h = {
+            let mut st = shared.lock().unwrap();
+            reconcile_worker(&mut st)
+        };
+        assert!(join_h.is_some());
+        if let Some(h) = join_h { h.join().expect("worker must exit without deadlock"); }
+        assert!(t0.elapsed() < Duration::from_millis(500), "stop took too long: {:?}", t0.elapsed());
     }
 }

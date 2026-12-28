@@ -24,6 +24,7 @@ pub(super) struct Droplet {
 struct VizState {
     sub: Option<AudioSubscription>,
     bands: [f32; NUM_BANDS],
+    prev_bands: [f32; NUM_BANDS],
     energy: f32,
     bass: f32,
     prev_bass: f32,
@@ -38,6 +39,7 @@ impl Default for VizState {
         Self {
             sub: None,
             bands: [0.0; NUM_BANDS],
+            prev_bands: [0.0; NUM_BANDS],
             energy: 0.0,
             bass: 0.0,
             prev_bass: 0.0,
@@ -72,6 +74,7 @@ pub(in crate::island) fn suspend() {
         v.bass = 0.0;
         v.prev_bass = 0.0;
         v.bands = [0.0; NUM_BANDS];
+        v.prev_bands = [0.0; NUM_BANDS];
         v.droplets.clear();
     });
 }
@@ -90,6 +93,7 @@ pub(in crate::island) fn sync_and_step(want_audio: bool, fullscreen: bool, dt: f
             v.live = active;
             let attack = 1.0 - (-dt * 28.0).exp();
             let release = 1.0 - (-dt * 11.0).exp();
+            v.prev_bands = v.bands;
             for i in 0..NUM_BANDS {
                 let target = if active { frame.bands[i].clamp(0.0, 1.0) } else { 0.0 };
                 let k = if target > v.bands[i] { attack } else { release };
@@ -115,7 +119,7 @@ pub(in crate::island) fn sync_and_step(want_audio: bool, fullscreen: bool, dt: f
         }
         step_droplets(&mut v.droplets, dt, DROP_ROOM_DIP - 1.5);
         if v.live {
-            maybe_spawn_droplets(&mut v.droplets, &v.bands, v.energy, v.bass, v.prev_bass, &mut v.spawn_cd, &mut v.rng, dt);
+            maybe_spawn_droplets(&mut v.droplets, &v.bands, &v.prev_bands, v.energy, v.bass, v.prev_bass, &mut v.spawn_cd, &mut v.rng, dt);
         } else {
             v.spawn_cd = (v.spawn_cd - dt).max(0.0);
         }
@@ -145,22 +149,20 @@ pub(super) fn clear_for_test() {
     suspend();
 }
 
-/// Samples a bass-centered mirrored spectrum at normalized edge coordinate `t in [0, 1]`.
-fn sample_mirrored_band(bands: &[f32; NUM_BANDS], t: f32) -> f32 {
-    let u = (1.0 - (2.0 * t - 1.0).abs()).clamp(0.0, 1.0);
-    // Center (u=1) -> bass bands[0..6], edges (u=0) -> upper-mid bands[16..26].
-    let max_idx = 22.0f32;
-    let pos = (1.0 - u) * max_idx;
-    let i0 = (pos.floor() as usize).min(NUM_BANDS - 1);
-    let i1 = (i0 + 1).min(NUM_BANDS - 1);
-    let frac = pos - pos.floor();
-    let v = bands[i0] * (1.0 - frac) + bands[i1] * frac;
-    let il = i0.saturating_sub(1);
-    let ir = (i1 + 1).min(NUM_BANDS - 1);
-    (0.25 * bands[il] + 0.5 * v + 0.25 * bands[ir]).clamp(0.0, 1.0)
+/// Averages `bands[0..28]` into `count` distinct ordered frequency lobes with gentle treble boost.
+pub(super) fn frequency_lobes(bands: &[f32; NUM_BANDS], count: usize) -> Vec<f32> {
+    let n = count.max(1);
+    let usable = 28usize.min(NUM_BANDS);
+    (0..n).map(|k| {
+        let a = (k * usable) / n;
+        let b = (((k + 1) * usable) / n).max(a + 1).min(NUM_BANDS);
+        let avg = bands[a..b].iter().sum::<f32>() / (b - a) as f32;
+        let treble_boost = 1.0 + 0.45 * (k as f32 / (n - 1).max(1) as f32);
+        (avg * treble_boost).clamp(0.0, 1.0)
+    }).collect()
 }
 
-/// Generates C1-tapered bottom-edge wave points driven by live FFT spectrum when `live`, else dual-sine fallback.
+/// Generates C1-tapered bottom-edge wave points where each lobe maps to its own frequency band when `live`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn wavy_bottom_points_from_spectrum(
     x0: f32,
@@ -174,30 +176,34 @@ pub(super) fn wavy_bottom_points_from_spectrum(
     live: bool,
 ) -> Vec<(f32, f32)> {
     let span = (x1 - x0).max(0.0);
-    if span <= 1.0 {
-        return Vec::new();
-    }
+    if span <= 1.0 { return Vec::new(); }
     let cycles = (span / sc(88).max(40) as f32).clamp(2.2, 6.0);
-    let count = ((span / step.max(2.0)).ceil() as usize).clamp(16, 240);
+    let count = ((span / step.max(2.0)).ceil() as usize).clamp(24, 240);
+    let lobe_n = (span / sc(38).max(26) as f32).round().clamp(6.0, 14.0) as usize;
+    let lobes = if live { frequency_lobes(bands, lobe_n) } else { Vec::new() };
     let mut out = Vec::with_capacity(count + 1);
     for i in 0..=count {
         let t = i as f32 / count as f32;
         let x = x0 + span * t;
-        // Clamp >= 0 so f32 rounding at t=1.0 never produces NaN from powf.
-        let env = (t * PI).sin().max(0.0).powf(1.4);
+        // Clamp >= 0 so f32 rounding at t=1.0 never produces NaN from powf; gentle taper keeps edge lobes expressive.
+        let env = (t * PI).sin().max(0.0).powf(if live { 0.65 } else { 1.4 });
         let y = if live {
-            let b = sample_mirrored_band(bands, t);
-            let carrier = ((t * PI * 2.0 * cycles + phase * (4.2 + 3.0 * energy)).sin()
-                + 0.35 * (t * PI * 3.8 * cycles - phase * (2.6 + 2.0 * energy)).sin())
-                / 1.35;
-            let disp = 0.62 * b * (0.45 + 0.55 * carrier.abs()) + 0.38 * energy * carrier;
-            // Slightly downward bias on strong beats so droplets visibly detach from crests.
-            let bulge = (0.30 * b + 0.18 * energy) * base_amp;
-            bot_base + env * (disp * base_amp * 1.15 + bulge)
+            let mut sum = 0.0f32;
+            let mut wsum = 0.0f32;
+            let lobe_w = 1.0 / lobe_n as f32;
+            for (k, &lvl) in lobes.iter().enumerate() {
+                let ck = (k as f32 + 0.5) * lobe_w;
+                let dist = ((t - ck).abs() / (lobe_w * 0.85)).min(1.0);
+                let bell = 0.5 * (1.0 + (dist * PI).cos());
+                let shimmer = 1.0 + 0.08 * (phase * (3.5 + k as f32 * 0.7)).sin();
+                sum += bell * lvl * shimmer;
+                wsum += bell;
+            }
+            let h = if wsum > 1e-4 { sum / wsum } else { 0.0 };
+            let wave_sign = (t * PI * lobe_n as f32).sin().abs();
+            bot_base + env * (h * base_amp * (0.90 + 0.65 * wave_sign) + energy * 0.08 * base_amp)
         } else {
-            let s = ((t * PI * 2.0 * cycles + phase * 4.2).sin()
-                + 0.28 * (t * PI * 3.6 * cycles - phase * 2.6).sin())
-                / 1.28;
+            let s = ((t * PI * 2.0 * cycles + phase * 4.2).sin() + 0.28 * (t * PI * 3.6 * cycles - phase * 2.6).sin()) / 1.28;
             bot_base + env * base_amp * s
         };
         out.push((x, y));
@@ -205,49 +211,44 @@ pub(super) fn wavy_bottom_points_from_spectrum(
     out
 }
 
-/// Pure droplet emitter triggered only at high audio intensity or strong bass transients.
+/// Pure per-lobe droplet emitter triggered where an individual frequency band spikes or stays hot.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn maybe_spawn_droplets(
     droplets: &mut Vec<Droplet>,
     bands: &[f32; NUM_BANDS],
-    energy: f32,
-    bass: f32,
-    prev_bass: f32,
+    prev_bands: &[f32; NUM_BANDS],
+    _energy: f32,
+    _bass: f32,
+    _prev_bass: f32,
     spawn_cd: &mut f32,
     rng: &mut u32,
     dt: f32,
 ) {
     *spawn_cd = (*spawn_cd - dt).max(0.0);
-    if *spawn_cd > 0.0 || droplets.len() >= MAX_DROPLETS {
-        return;
-    }
-    let flux = (bass - prev_bass).max(0.0);
-    if energy <= 0.50 && !(bass > 0.40 && flux > 0.09) {
-        return;
-    }
-    let strong = energy > 0.72 || flux > 0.18;
-    let burst = if strong { 2 + (next_rand(rng) > 0.45) as usize } else { 1 };
-    let intensity = energy.max(bass).clamp(0.45, 1.0);
-    for _ in 0..burst {
-        if droplets.len() >= MAX_DROPLETS { break; }
-        let mut t = 0.16 + next_rand(rng) * 0.68;
-        // Nudge toward active local peak between two candidates.
-        let t2 = 0.16 + next_rand(rng) * 0.68;
-        if sample_mirrored_band(bands, t2) > sample_mirrored_band(bands, t) {
-            t = t2;
-        }
+    if *spawn_cd > 0.0 || droplets.len() >= MAX_DROPLETS { return; }
+    const N: usize = 8;
+    let cur = frequency_lobes(bands, N);
+    let prev = frequency_lobes(prev_bands, N);
+    let mut spawned = 0usize;
+    for k in 0..N {
+        if droplets.len() >= MAX_DROPLETS || spawned >= 3 { break; }
+        let lvl = cur[k];
+        let flux = (lvl - prev[k]).max(0.0);
+        if lvl <= 0.52 && !(lvl > 0.38 && flux > 0.12) { continue; }
+        let tk = (k as f32 + 0.5) / N as f32;
         let max_life = 0.40 + next_rand(rng) * 0.25;
         droplets.push(Droplet {
-            t,
+            t: (tk + (next_rand(rng) - 0.5) * (0.45 / N as f32)).clamp(0.08, 0.92),
             y_off: 1.5,
-            vx: (next_rand(rng) - 0.5) * 0.05,
-            vy: 14.0 + 24.0 * intensity * (0.85 + 0.30 * next_rand(rng)),
-            radius: 1.4 + 1.4 * intensity * (0.7 + 0.3 * next_rand(rng)),
+            vx: (next_rand(rng) - 0.5) * 0.04,
+            vy: 14.0 + 24.0 * lvl * (0.85 + 0.30 * next_rand(rng)),
+            radius: 1.4 + 1.4 * lvl * (0.7 + 0.3 * next_rand(rng)),
             life: 1.0,
             max_life,
         });
+        spawned += 1;
     }
-    *spawn_cd = if strong { 0.055 } else { 0.11 };
+    if spawned > 0 { *spawn_cd = if spawned >= 2 { 0.06 } else { 0.10 }; }
 }
 
 /// Pure gravity + fade integrator for detached liquid droplets.

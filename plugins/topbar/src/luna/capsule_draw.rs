@@ -17,6 +17,7 @@ const G_BELL_QUIET: &str = "\u{E7ED}";
 pub(super) struct DrawData<'a> {
     pub(super) dpi: u32,
     pub(super) top_gap_dip: u8,
+    pub(super) screen_pos: (i32, i32),
     pub(super) net: u8,
     pub(super) vol_pct: i32,
     pub(super) muted: bool,
@@ -54,7 +55,7 @@ unsafe fn notch_path(x: f32, y: f32, w: f32, h: f32, r: f32, close: bool) -> *mu
     path
 }
 
-unsafe fn draw_chrome(dc: HDC, w: i32, h: i32, dpi: u32, floating: bool, hover_px: Option<[i32; 4]>, bat: Option<([i32; 4], i32, bool)>, badge_px: Option<(f32, f32, f32)>) {
+unsafe fn draw_chrome(dc: HDC, w: i32, h: i32, dpi: u32, floating: bool, skip_fill: bool, hover_px: Option<[i32; 4]>, bat: Option<([i32; 4], i32, bool)>, badge_px: Option<(f32, f32, f32)>) {
     let rim_w = layout::dip_to_px(1, dpi).max(1) as f32;
     let half = rim_w * 0.5;
     let rad = layout::dip_to_px(BOTTOM_RADIUS_DIP, dpi) as f32;
@@ -69,12 +70,14 @@ unsafe fn draw_chrome(dc: HDC, w: i32, h: i32, dpi: u32, floating: bool, hover_p
     }
     GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
     GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
-    let fill = if floating { round_pill_path(half, half, pw, ph) } else { notch_path(half, 0.0, pw, ph, rad, true) };
-    let mut br: *mut GpSolidFill = null_mut();
-    GdipCreateSolidFill(tokens::argb(tokens::MENU_BG, tokens::MENU_ALPHA), &mut br);
-    GdipFillPath(g, br as *mut GpBrush, fill);
-    GdipDeleteBrush(br as *mut GpBrush);
-    GdipDeletePath(fill);
+    if !skip_fill {
+        let fill = if floating { round_pill_path(half, half, pw, ph) } else { notch_path(half, 0.0, pw, ph, rad, true) };
+        let mut br: *mut GpSolidFill = null_mut();
+        GdipCreateSolidFill(tokens::argb(tokens::MENU_BG, tokens::MENU_ALPHA), &mut br);
+        GdipFillPath(g, br as *mut GpBrush, fill);
+        GdipDeleteBrush(br as *mut GpBrush);
+        GdipDeletePath(fill);
+    }
     let rim = if floating { round_pill_path(half, half, pw, ph) } else { notch_path(half, 0.0, pw, ph, rad, false) };
     let mut pen: *mut GpPen = null_mut();
     GdipCreatePen1(tokens::argb(0xFF_FFFF, RIM_ALPHA), rim_w, UnitPixel, &mut pen);
@@ -141,7 +144,13 @@ pub(super) unsafe fn paint_frame(dc: HDC, bits: *mut u32, w: i32, h: i32, data: 
             ((nl + nr) as f32 * 0.5 + layout::dip_to_px(5, data.dpi) as f32, h as f32 * 0.5 - layout::dip_to_px(6, data.dpi) as f32, layout::dip_to_px(6, data.dpi) as f32)
         })
     } else { None };
-    draw_chrome(dc, w, h, data.dpi, data.top_gap_dip > 0, hover_px, bat_px, badge_px);
+    let rad = layout::dip_to_px(BOTTOM_RADIUS_DIP, data.dpi) as f32;
+    let floating = data.top_gap_dip > 0;
+    let glass_ok = unsafe {
+        let style = winrust_common::luna::glass_lens::LensStyle::capsule();
+        winrust_common::luna::glass_lens::paint_screen_glass(bits, w, h, data.screen_pos.0, data.screen_pos.1, if floating { h as f32 * 0.5 } else { rad }, !floating, &style)
+    };
+    draw_chrome(dc, w, h, data.dpi, floating, glass_ok, hover_px, bat_px, badge_px);
     GdiFlush();
 
     let _pm = winrust_common::dwrite::premultiplied_scope(true);

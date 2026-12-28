@@ -246,10 +246,27 @@ pub(super) unsafe fn handle_sel_action(hw: HWND, act: SelAction) {
     }
 }
 
-/// OCR of the selection is done: the bar says above the taskbar how it went (the text is already on the clipboard).
-pub(crate) unsafe fn text_notice(bar: HWND) {
-    text::notice(bar);
+/// Handles instant left-click capture when opened in Eyedropper mode (`quick == 4`).
+pub(super) unsafe fn quick_click(hw: HWND) -> bool {
+    if !ST.with_borrow(|s| s.as_ref().is_some_and(|x| x.quick == 4)) { return false; }
+    lens::copy_color(hw); DestroyWindow(hw); true
 }
+
+/// Finishes a selection immediately when opened for OCR (`quick == 2`) or QR scan (`quick == 3`).
+pub(super) unsafe fn quick_finish(hw: HWND) -> bool {
+    let q = ST.with_borrow(|s| s.as_ref().map_or(0, |x| x.quick));
+    if q == 2 { handle_sel_action(hw, SelAction::Ocr); return true; }
+    if q == 3 {
+        let px = ST.with_borrow(|s| s.as_ref().and_then(|x| selection_pixels(x)));
+        DestroyWindow(hw);
+        if let Some((buf, w, h)) = px { qr::start(crate::BAR.load(Relaxed) as HWND, w, h, buf); }
+        return true;
+    }
+    false
+}
+
+/// OCR of the selection is done: the bar says above the taskbar how it went (the text is already on the clipboard).
+pub(crate) unsafe fn text_notice(bar: HWND) { text::notice(bar); }
 
 
 fn transfer(from: &mut Vec<ink::Mark>, to: &mut Vec<ink::Mark>) -> bool {
@@ -270,20 +287,11 @@ pub(super) unsafe fn history_step(hw: HWND, redo: bool) {
 
 #[test]
 fn redo_replays_strokes_in_original_order() {
-    let first = ink::Ink::default();
-    let second = ink::Ink { color: rgb(22, 126, 247), width: 5.0 };
-    let mut strokes = vec![
-        ink::Mark { stroke: Stroke::Pen(Vec::new()), ink: first },
-        ink::Mark { stroke: Stroke::Rect((0,0), (20,10)), ink: second },
-    ];
+    let (first, second) = (ink::Ink::default(), ink::Ink { color: rgb(22, 126, 247), width: 5.0 });
+    let mut strokes = vec![ink::Mark { stroke: Stroke::Pen(Vec::new()), ink: first }, ink::Mark { stroke: Stroke::Rect((0,0), (20,10)), ink: second }];
     let mut undone = Vec::new();
-    assert!(transfer(&mut strokes, &mut undone));
-    assert!(transfer(&mut strokes, &mut undone));
-    assert!(transfer(&mut undone, &mut strokes));
-    assert!(matches!(strokes[0].stroke, Stroke::Pen(_)));
-    assert_eq!(strokes[0].ink, first);
-    assert!(transfer(&mut undone, &mut strokes));
-    assert!(matches!(strokes[1].stroke, Stroke::Rect(..)));
-    assert_eq!(strokes[1].ink, second);
+    assert!(transfer(&mut strokes, &mut undone) && transfer(&mut strokes, &mut undone));
+    assert!(transfer(&mut undone, &mut strokes) && matches!(strokes[0].stroke, Stroke::Pen(_)) && strokes[0].ink == first);
+    assert!(transfer(&mut undone, &mut strokes) && matches!(strokes[1].stroke, Stroke::Rect(..)) && strokes[1].ink == second);
     assert!(!transfer(&mut undone, &mut strokes));
 }

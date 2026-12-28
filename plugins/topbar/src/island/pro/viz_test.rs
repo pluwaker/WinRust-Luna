@@ -7,15 +7,31 @@ use winrust_common::luna::audio_fft::NUM_BANDS;
 fn spectrum_wave_responds_to_live_bands_and_tapers_smoothly() {
     SCALE.set(1.0);
     let quiet = [0.0f32; NUM_BANDS];
-    let mut loud = [0.2f32; NUM_BANDS];
-    for b in &mut loud[0..6] { *b = 0.95; }
+    let loud = [0.9f32; NUM_BANDS];
     let p_quiet = viz::wavy_bottom_points_from_spectrum(20.0, 232.0, 38.0, 4.0, 0.5, 2.5, &quiet, 0.0, true);
     let p_loud = viz::wavy_bottom_points_from_spectrum(20.0, 232.0, 38.0, 4.0, 0.5, 2.5, &loud, 0.9, true);
     assert_eq!(p_quiet.len(), p_loud.len());
     assert!(p_loud.iter().all(|&(x, y)| x.is_finite() && y.is_finite()));
     assert!((p_loud[0].1 - 38.0).abs() < 1e-3 && (p_loud.last().unwrap().1 - 38.0).abs() < 1e-3);
-    let mid_idx = p_loud.len() / 2;
-    assert!((p_loud[mid_idx].1 - 38.0).abs() > (p_quiet[mid_idx].1 - 38.0).abs() + 1.5);
+    let max_loud = p_loud.iter().map(|&(_, y)| (y - 38.0).abs()).fold(0.0f32, f32::max);
+    let max_quiet = p_quiet.iter().map(|&(_, y)| (y - 38.0).abs()).fold(0.0f32, f32::max);
+    assert!(max_loud > max_quiet + 2.5, "loud={max_loud} quiet={max_quiet}");
+}
+
+#[test]
+fn each_wave_lobe_responds_to_its_own_frequency_band() {
+    SCALE.set(1.0);
+    let mut bass_only = [0.0f32; NUM_BANDS];
+    for b in &mut bass_only[0..5] { *b = 0.95; }
+    let mut treble_only = [0.0f32; NUM_BANDS];
+    for b in &mut treble_only[22..28] { *b = 0.95; }
+
+    let pb = viz::wavy_bottom_points_from_spectrum(0.0, 320.0, 40.0, 6.0, 0.2, 2.5, &bass_only, 0.2, true);
+    let pt = viz::wavy_bottom_points_from_spectrum(0.0, 320.0, 40.0, 6.0, 0.2, 2.5, &treble_only, 0.2, true);
+    let left_max = |p: &[(f32, f32)]| p[..p.len() / 3].iter().map(|&(_, y)| y).fold(40.0f32, f32::max);
+    let right_max = |p: &[(f32, f32)]| p[p.len() * 2 / 3..].iter().map(|&(_, y)| y).fold(40.0f32, f32::max);
+    assert!(left_max(&pb) > right_max(&pb) + 2.0, "bass must lift left lobes over right: l={} r={}", left_max(&pb), right_max(&pb));
+    assert!(right_max(&pt) > left_max(&pt) + 2.0, "treble must lift right lobes over left: l={} r={}", left_max(&pt), right_max(&pt));
 }
 
 #[test]
@@ -24,13 +40,14 @@ fn droplets_spawn_only_on_high_intensity_and_decay_cleanly() {
     let mut cd = 0.0;
     let mut rng = 42u32;
     let quiet = [0.1f32; NUM_BANDS];
-    viz::maybe_spawn_droplets(&mut drops, &quiet, 0.2, 0.2, 0.19, &mut cd, &mut rng, 0.016);
+    viz::maybe_spawn_droplets(&mut drops, &quiet, &quiet, 0.2, 0.2, 0.19, &mut cd, &mut rng, 0.016);
     assert!(drops.is_empty(), "low intensity must not spawn droplets");
 
-    let mut loud = [0.6f32; NUM_BANDS];
-    for b in &mut loud[0..6] { *b = 0.92; }
-    viz::maybe_spawn_droplets(&mut drops, &loud, 0.85, 0.90, 0.60, &mut cd, &mut rng, 0.016);
+    let mut loud = [0.2f32; NUM_BANDS];
+    for b in &mut loud[0..4] { *b = 0.92; }
+    viz::maybe_spawn_droplets(&mut drops, &loud, &quiet, 0.85, 0.90, 0.60, &mut cd, &mut rng, 0.016);
     assert!(!drops.is_empty() && drops.len() <= 18, "high intensity must spawn droplets");
+    assert!(drops.iter().all(|d| d.t < 0.35), "bass-only spike must spawn droplets from left bass lobe");
     let y0 = drops[0].y_off;
     viz::step_droplets(&mut drops, 0.05, viz::DROP_ROOM_DIP - 1.5);
     assert!(drops.iter().any(|d| d.y_off > y0), "droplets must move downward");

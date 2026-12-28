@@ -27,12 +27,16 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     }
     let _frame = style().glass().then(|| liquid::frame(dc, bits, cr.right, h));
     let mut bg = Vec::new();
+    let mut luna_mask = None;
     if style().glass() {
         let _b = liquid::Span::new("  bar-base");
         // the glass is made for where the bar stands, also while it slides in or out
         liquid::home(mac_dock().then(|| (bar_x_w().0, bar_top())));
         liquid::base(hwnd, bits, cr.right, h, mac::radius(h), liquid::Mat::Bar, true);
         liquid::home(None);
+    } else if crate::luna::active() && per_pixel && !bits.is_null() {
+        luna_mask = crate::luna::glass_bar::paint_dock_glass(hwnd, bits, cr.right, h, alpha);
+        if luna_mask.is_none() { BitBlt(dc, 0, 0, cr.right, h, bg_layer(wdc, cr), 0, 0, SRCCOPY); bg = take_background(bits, cr.right, h); }
     } else {
         // the background (gradient, facets, hairlines) is the same every frame: drawn once per size / style, then copied
         BitBlt(dc, 0, 0, cr.right, h, bg_layer(wdc, cr), 0, 0, SRCCOPY);
@@ -263,13 +267,10 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     winrust_common::dwrite::finish_text_frame();
     }
 
-    if style().glass() {
-        liquid::present(hwnd, dc, bits, cr.right, h);
-    } else if per_pixel {
-        present(hwnd, wdc, dc, bits, &bg, cr, alpha, per_pixel, crate::dim::amount(hwnd)); BG_SNAP.set(bg);
-    } else {
-        present(hwnd, wdc, dc, bits, &[], cr, alpha, per_pixel, crate::dim::amount(hwnd));
-    }
+    if style().glass() { liquid::present(hwnd, dc, bits, cr.right, h); }
+    else if let Some(ref m) = luna_mask { crate::luna::glass_bar::present_dock_glass(hwnd, wdc, dc, bits, cr.right, h, m); }
+    else if per_pixel { present(hwnd, wdc, dc, bits, &bg, cr, alpha, per_pixel, crate::dim::amount(hwnd)); BG_SNAP.set(bg); }
+    else { present(hwnd, wdc, dc, bits, &[], cr, alpha, per_pixel, crate::dim::amount(hwnd)); }
     SelectObject(dc, of);
     if BUSY.get() {
         winrust_common::frames::next(hwnd, 4); // next animation frame

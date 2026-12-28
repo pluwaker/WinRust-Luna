@@ -40,7 +40,8 @@ pub(super) unsafe fn paint_widget(id: &str) {
     let Some((hwnd, inst, r, dpi, profile_id, edit, hidden, stack_grp)) = ctx else { return; };
     if hidden || hwnd.is_null() || IsWindow(hwnd) == 0 { return; }
     let (w, h_px) = ((r[2] - r[0]).max(1), (r[3] - r[1]).max(1));
-    let Some(c) = Canvas::new(w, h_px, dpi) else { return; };
+    let Some(mut c) = Canvas::new(w, h_px, dpi) else { return; };
+    c.set_screen_pos(r[0], r[1]);
     let pal = Palette::from_profile(&profile_id);
     let compact_sw = STATE.with_borrow(|s| if s.compact { Some(1 - (s.active_page % 2)) } else { None });
     let vis = |idx: usize| host_input::visual_for(id, idx);
