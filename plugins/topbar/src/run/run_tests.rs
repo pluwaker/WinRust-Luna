@@ -616,3 +616,45 @@ fn synth_cmd_dispatches_chord_mask_and_recover_release() {
     ));
     assert_eq!(seen, ["mask:0".to_string(), format!("recover:{VK_LWIN}:true")]);
 }
+
+#[test]
+fn own_synth_tag_distinguishes_topbar_sendinput_from_external_injectors() {
+    use super::{PROBE_TAG, SYNTH_TAG};
+    use super::hook_match::{is_own_synth, should_handle_external_injected};
+    assert!(is_own_synth(PROBE_TAG));
+    assert!(is_own_synth(SYNTH_TAG));
+    assert!(!is_own_synth(0));
+    assert!(!is_own_synth(0xDEAD_BEEF));
+
+    // External injected events run shortcuts only outside remote-desktop foreground windows.
+    assert!(should_handle_external_injected(true, false, false));
+    assert!(!should_handle_external_injected(true, true, false));
+    assert!(!should_handle_external_injected(true, false, true));
+    assert!(!should_handle_external_injected(false, false, false));
+}
+
+#[test]
+fn shift_and_ctrl_tracking_covers_batched_injected_chords() {
+    use super::hook_match::{ctrl_down_after, shift_down_after};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_LCONTROL, VK_LSHIFT, VK_RCONTROL, VK_RSHIFT, VK_SHIFT};
+
+    let s = shift_down_after(0, VK_LSHIFT as u32, true);
+    assert_eq!(s, 1);
+    let s = shift_down_after(s, b'S' as u32, true);
+    assert_eq!(s, 1);
+    let s = shift_down_after(s, VK_RSHIFT as u32, true);
+    assert_eq!(s, 3);
+    assert_eq!(shift_down_after(s, VK_LSHIFT as u32, false), 2);
+    assert_eq!(shift_down_after(s, VK_SHIFT as u32, false), 0);
+    assert_eq!(shift_down_after(0, VK_SHIFT as u32, true), 3);
+
+    let c = ctrl_down_after(0, VK_LCONTROL as u32, true);
+    assert_eq!(c, 1);
+    let c = ctrl_down_after(c, b'C' as u32, true);
+    assert_eq!(c, 1);
+    let c = ctrl_down_after(c, VK_RCONTROL as u32, true);
+    assert_eq!(c, 3);
+    assert_eq!(ctrl_down_after(c, VK_RCONTROL as u32, false), 1);
+    assert_eq!(ctrl_down_after(c, VK_CONTROL as u32, false), 0);
+    assert_eq!(ctrl_down_after(0, VK_CONTROL as u32, true), 3);
+}

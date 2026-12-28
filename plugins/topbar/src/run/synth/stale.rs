@@ -119,6 +119,21 @@ pub(in crate::run) unsafe fn track_win_key(vk: u32, down: bool, injected: bool) 
     ((prev, next), false)
 }
 
+/// Tracks `SHIFT_DOWN` and `CTRL_DOWN` from non-own events and clears stale bits on physical key events.
+pub(in crate::run) unsafe fn track_shift_ctrl(vk: u32, down: bool, injected: bool) {
+    use crate::run::hook_match::{ctrl_down_after, shift_down_after};
+    SHIFT_DOWN.store(shift_down_after(SHIFT_DOWN.load(Relaxed), vk, down), Relaxed);
+    CTRL_DOWN.store(ctrl_down_after(CTRL_DOWN.load(Relaxed), vk, down), Relaxed);
+    if !injected {
+        if GetAsyncKeyState(VK_SHIFT as i32) >= 0 && !matches!(vk as u16, VK_LSHIFT | VK_RSHIFT | VK_SHIFT) {
+            SHIFT_DOWN.store(0, Relaxed);
+        }
+        if GetAsyncKeyState(VK_CONTROL as i32) >= 0 && !matches!(vk as u16, VK_LCONTROL | VK_RCONTROL | VK_CONTROL) {
+            CTRL_DOWN.store(0, Relaxed);
+        }
+    }
+}
+
 /// Tracks `ALT_DOWN` and recovers a stuck Alt release (or stale `ALT_DOWN`) on real non-Alt key-downs.
 pub(in crate::run) unsafe fn track_alt_key(vk: u32, down: bool, injected: bool) -> bool {
     let prev = ALT_DOWN.load(Relaxed);

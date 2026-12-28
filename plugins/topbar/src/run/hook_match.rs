@@ -196,6 +196,28 @@ pub(super) fn stuck_alt(seen: u8, system: u8) -> u8 {
     system & !seen
 }
 
+/// True when an injected key event originated from topbar's own `SendInput` calls (`SYNTH_TAG` or `PROBE_TAG`).
+pub(super) fn is_own_synth(extra_info: usize) -> bool {
+    extra_info == SYNTH_TAG || extra_info == PROBE_TAG
+}
+
+/// Tracks LShift (1) and RShift (2) so batched injected chords resolve `MOD_SHIFT` before `GetAsyncKeyState` updates.
+pub(super) fn shift_down_after(seen: u8, vk: u32, down: bool) -> u8 {
+    let bit = match vk as u16 { VK_LSHIFT => 1, VK_RSHIFT => 2, VK_SHIFT => 3, _ => return seen };
+    if down { seen | bit } else { seen & !bit }
+}
+
+/// Tracks LCtrl (1) and RCtrl (2) so batched injected chords resolve `MOD_CONTROL` before `GetAsyncKeyState` updates.
+pub(super) fn ctrl_down_after(seen: u8, vk: u32, down: bool) -> u8 {
+    let bit = match vk as u16 { VK_LCONTROL => 1, VK_RCONTROL => 2, VK_CONTROL => 3, _ => return seen };
+    if down { seen | bit } else { seen & !bit }
+}
+
+/// True when an injected event came from an external source (remote desktop, OSK, macro) and should run shortcuts.
+pub(super) fn should_handle_external_injected(injected: bool, own_synth: bool, remote_fg: bool) -> bool {
+    injected && !own_synth && !remote_fg
+}
+
 /// Tracks LAlt (1) and RAlt (2) from events the hook sees.
 pub(super) fn alt_down_after(seen: u8, vk: u32, down: bool) -> u8 {
     let bit = match vk as u16 { VK_LMENU => 1, VK_RMENU => 2, VK_MENU if !down => 3, _ => return seen };

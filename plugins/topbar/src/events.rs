@@ -204,8 +204,9 @@ pub(super) unsafe fn view_sig() -> u64 {
 pub(super) fn build_chord_inputs(vks: &[u16]) -> Vec<INPUT> {
     let ext = |vk: u16| if matches!(vk, VK_LWIN | VK_RWIN | VK_RMENU | VK_RCONTROL | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN) { KEYEVENTF_EXTENDEDKEY } else { 0 };
     let mut seq = Vec::with_capacity(vks.len() * 2);
-    for &v in vks { seq.push(key_input(v, ext(v), 0)); }
-    for &v in vks.iter().rev() { seq.push(key_input(v, KEYEVENTF_KEYUP | ext(v), 0)); }
+    let tag = crate::run::SYNTH_TAG;
+    for &v in vks { seq.push(key_input(v, ext(v), tag)); }
+    for &v in vks.iter().rev() { seq.push(key_input(v, KEYEVENTF_KEYUP | ext(v), tag)); }
     seq
 }
 

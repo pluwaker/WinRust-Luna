@@ -2,7 +2,7 @@
 
 use super::*;
 mod stale;
-pub(super) use stale::{exec_recover_release, fg_blocks_synth, recover_stuck_modifiers, track_alt_key, track_win_key};
+pub(super) use stale::{exec_recover_release, fg_blocks_synth, recover_stuck_modifiers, track_alt_key, track_shift_ctrl, track_win_key};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PostMsg { pub(super) hwnd: isize, pub(super) msg: u32, pub(super) wp: usize, pub(super) lp: isize }
