@@ -78,13 +78,13 @@ unsafe fn draw_chrome(dc: HDC, w: i32, h: i32, dpi: u32, floating: bool, skip_fi
         GdipFillPath(g, br as *mut GpBrush, fill);
         GdipDeleteBrush(br as *mut GpBrush);
         GdipDeletePath(fill);
+        let rim = if floating { round_pill_path(half, half, pw, ph) } else { notch_path(half, 0.0, pw, ph, rad, false) };
+        let mut pen: *mut GpPen = null_mut();
+        GdipCreatePen1(tokens::argb(0xFF_FFFF, RIM_ALPHA), rim_w, UnitPixel, &mut pen);
+        GdipDrawPath(g, pen, rim);
+        GdipDeletePen(pen);
+        GdipDeletePath(rim);
     }
-    let rim = if floating { round_pill_path(half, half, pw, ph) } else { notch_path(half, 0.0, pw, ph, rad, false) };
-    let mut pen: *mut GpPen = null_mut();
-    GdipCreatePen1(tokens::argb(0xFF_FFFF, RIM_ALPHA), rim_w, UnitPixel, &mut pen);
-    GdipDrawPath(g, pen, rim);
-    GdipDeletePen(pen);
-    GdipDeletePath(rim);
     if let Some([sl, _, sr, _]) = hover_px {
         let (ix, iy) = (layout::dip_to_px(2, dpi) as f32, layout::dip_to_px(4, dpi) as f32);
         let hw = (sr - sl) as f32 - 2.0 * ix;

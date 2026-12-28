@@ -91,8 +91,11 @@ pub(super) unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>, alert: 
     let see = if island_glass { 100 } else { resolve_island_opacity(i18n::style::bar_opacity(), crate::opt(Opt::IslandOpacity), crate::mac()) };
     let bg_a = opacity_to_alpha(see);
     let eff_bg_a = if ST.with_borrow(|s| !s.through) { bg_a.max(1) } else { bg_a };
-    let mut bg_snap = Vec::new();
-    if bg_a < 255 { GdiFlush(); for p in px.iter_mut() { *p &= 0x00FF_FFFF; } bg_snap.extend_from_slice(px); }
+    thread_local! { static BG_SNAP: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) }; }
+    if bg_a < 255 {
+        GdiFlush(); for p in px.iter_mut() { *p &= 0x00FF_FFFF; }
+        BG_SNAP.with_borrow_mut(|b| { b.clear(); b.extend_from_slice(px); });
+    }
     let _pm = winrust_common::dwrite::premultiplied_scope(bg_a < 255);
     SetBkMode(dc, TRANSPARENT as i32);
     winrust_common::dwrite::begin_text_frame(dc, w, h); // one pass for all the labels: an open frame draws a dozen
@@ -273,13 +276,9 @@ pub(super) unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>, alert: 
     GdiFlush();
     let anim_a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
     if bg_a < 255 {
-        for (p, (&b, &c)) in px.iter_mut().zip(bg_snap.iter().zip(mask.iter())) {
-            *p = composite_island_pixel(b, *p, eff_bg_a, c, anim_a);
-        }
+        BG_SNAP.with_borrow(|snap| { for (p, (&b, &c)) in px.iter_mut().zip(snap.iter().zip(mask.iter())) { *p = composite_island_pixel(b, *p, eff_bg_a, c, anim_a); } });
     } else {
-        for (p, &c) in px.iter_mut().zip(mask.iter()) {
-            *p = composite_island_pixel(0, *p, 255, c, anim_a);
-        }
+        for (p, &c) in px.iter_mut().zip(mask.iter()) { *p = composite_island_pixel(0, *p, 255, c, anim_a); }
     }
 
     let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };

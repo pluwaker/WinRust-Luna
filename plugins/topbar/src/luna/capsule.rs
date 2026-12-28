@@ -91,18 +91,12 @@ unsafe extern "system" fn capsule_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                 let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
                 if TrackMouseEvent(&mut tme) != 0 { STATE.with_borrow_mut(|s| s.tracking = true); }
             }
-            let (x, y) = ((lp & 0xffff) as i16 as i32, (lp >> 16) as i16 as i32);
-            set_hover(hwnd, hit_at(x, y).map(|h| h.0));
+            set_hover(hwnd, hit_at((lp & 0xffff) as i16 as i32, (lp >> 16) as i16 as i32).map(|h| h.0));
             return 0;
         }
-        WM_MOUSELEAVE => {
-            STATE.with_borrow_mut(|s| s.tracking = false);
-            set_hover(hwnd, None);
-            return 0;
-        }
+        WM_MOUSELEAVE => { STATE.with_borrow_mut(|s| s.tracking = false); set_hover(hwnd, None); return 0; }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
-            let (x, y) = ((lp & 0xffff) as i16 as i32, (lp >> 16) as i16 as i32);
-            let Some((slot, cap_rect, _, _)) = hit_at(x, y) else { return 0; };
+            let Some((slot, cap_rect, _, _)) = hit_at((lp & 0xffff) as i16 as i32, (lp >> 16) as i16 as i32) else { return 0; };
             hide_tip(BAR.load(Relaxed) as HWND);
             match (msg, slot) {
                 (WM_LBUTTONDOWN, Slot::Net) => fly::toggle_below(fly::Kind::Wifi, cap_rect),
@@ -125,10 +119,7 @@ unsafe extern "system" fn capsule_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             }
             return 0;
         }
-        WM_DISPLAYCHANGE | WM_DPICHANGED => {
-            super::refresh();
-            return 0;
-        }
+        WM_DISPLAYCHANGE | WM_DPICHANGED => { super::refresh(); return 0; }
         _ => {}
     }
     DefWindowProcW(hwnd, msg, wp, lp)
@@ -177,8 +168,7 @@ unsafe fn render(hwnd: HWND, snap: &SnapKey, hover: Option<Slot>) {
     let lay = CapsuleLayout::compute(&vol_text, &snap.lang, snap.bat_pct);
     let mut rect = layout::status_capsule_rect(snap.mon, snap.dpi, lay.width_dip);
     let y_off = layout::dip_to_px(snap.top_gap_dip as i32, snap.dpi);
-    rect[1] += y_off;
-    rect[3] += y_off;
+    rect[1] += y_off; rect[3] += y_off;
     let (w, h) = ((rect[2] - rect[0]).max(2), (rect[3] - rect[1]).max(2));
     let screen = GetDC(null_mut());
     if screen.is_null() { return; }
@@ -205,23 +195,15 @@ pub(super) unsafe fn sync(active: bool, hidden: bool) {
     if !active { destroy(); return; }
     let hwnd = ensure_window();
     if hwnd.is_null() { return; }
-    if hidden {
-        ShowWindow(hwnd, SW_HIDE);
-        STATE.with_borrow_mut(|s| { s.visible = false; s.hover = None; s.tracking = false; });
-        return;
-    }
+    if hidden { ShowWindow(hwnd, SW_HIDE); STATE.with_borrow_mut(|s| { s.visible = false; s.hover = None; s.tracking = false; }); return; }
     let (snap, hover) = (read_snap(), STATE.with_borrow(|s| s.hover));
     render(hwnd, &snap, hover);
 }
-
 pub(super) unsafe fn sync_visibility(active: bool, hidden: bool) {
     if !active { destroy(); return; }
     if hidden {
         hide_tip(BAR.load(Relaxed) as HWND);
-        STATE.with_borrow_mut(|s| {
-            if !s.hwnd.is_null() && IsWindow(s.hwnd) != 0 && s.visible { ShowWindow(s.hwnd, SW_HIDE); }
-            s.visible = false; s.hover = None; s.tracking = false;
-        });
+        STATE.with_borrow_mut(|s| { if !s.hwnd.is_null() && IsWindow(s.hwnd) != 0 && s.visible { ShowWindow(s.hwnd, SW_HIDE); } s.visible = false; s.hover = None; s.tracking = false; });
     } else { sync(true, false); }
 }
 
@@ -257,10 +239,7 @@ pub(crate) fn should_hide_for_foreground(fg_class: &str, same_pid: bool, visible
     if fg_class.is_empty() || !visible || iconic { return Some(false); }
     if same_pid { return None; }
     let low = fg_class.to_ascii_lowercase();
-    let exempt = matches!(
-        low.as_str(),
-        "progman" | "workerw" | "shell_traywnd" | "shell_secondarytraywnd" | "topbar" | "topbar_luna_status" | "topbar_island" | "winrustfence"
-    ) || low.starts_with("rxluna");
+    let exempt = matches!(low.as_str(), "progman" | "workerw" | "shell_traywnd" | "shell_secondarytraywnd" | "topbar" | "topbar_luna_status" | "topbar_island" | "winrustfence") || low.starts_with("rxluna");
     if exempt { return Some(false); }
     Some(on_monitor && maximized_or_fullscreen)
 }

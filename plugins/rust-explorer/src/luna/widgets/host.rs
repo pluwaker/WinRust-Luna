@@ -1,7 +1,7 @@
 //! Multi-window `HWND_BOTTOM` host lifecycle, dirty-only tick dispatch, and public API for `editor-ux-m3`.
 #![allow(unsafe_op_in_unsafe_fn)]
 use std::{cell::RefCell, collections::{HashMap, HashSet}, ptr};
-use winrust_common::luna::{Profile, WidgetInstance, WidgetKind, grid::EditOverlay, layout, lyrics, presets, stacks};
+use winrust_common::luna::{Profile, WidgetInstance, WidgetKind, audio_fft::{AudioAnalyzer, AudioStatus}, grid::EditOverlay, layout, lyrics, presets, stacks};
 use windows_sys::Win32::{Foundation::{HWND, SYSTEMTIME}, System::{LibraryLoader::GetModuleHandleW, SystemInformation::GetLocalTime}, UI::WindowsAndMessaging::*};
 use super::{
     super::data::{calendar, media::{self, LyricsStatus}, media_cover, photo_cache, sysmon, weather},
@@ -35,6 +35,7 @@ pub(super) struct HostState {
     pub normal_context: Option<fn(HWND, &str, [i32; 2])>, pub lyrics_import: Option<fn(HWND, &str)>,
     pub mon: [i32; 4], pub dpi: u32, pub hidden_for_fs: bool,
     pub last_minute: Option<(i32, u8, u8, u16, u16)>, pub last_lyric_idx: Option<usize>,
+    pub last_spectrum_live: bool,
     pub wins: HashMap<String, WidgetWin>,
 }
 
@@ -43,7 +44,7 @@ thread_local! {
         desktop_hwnd: ptr::null_mut(), profile: None, edit: None, edit_handler: None,
         weather_setup: None, timer_done: None, photo_pick: None, normal_context: None,
         lyrics_import: None, mon: [0, 0, 1920, 1080], dpi: 96, hidden_for_fs: false,
-        last_minute: None, last_lyric_idx: None, wins: HashMap::new(),
+        last_minute: None, last_lyric_idx: None, last_spectrum_live: false, wins: HashMap::new(),
     });
 }
 
@@ -91,7 +92,7 @@ pub(super) unsafe fn on_tick() {
     if media::poll_async() {
         repaint_where(|w| matches!(w.kind, WidgetKind::Lyrics | WidgetKind::NowPlaying | WidgetKind::RecordPlayer | WidgetKind::Cover | WidgetKind::Custom));
     } else if let Some(snap) = media::snapshot().filter(|m| m.playing) {
-        repaint_where(|w| matches!(w.kind, WidgetKind::NowPlaying | WidgetKind::RecordPlayer | WidgetKind::Cover));
+        repaint_where(|w| matches!(w.kind, WidgetKind::NowPlaying | WidgetKind::RecordPlayer));
         if let LyricsStatus::Found { data: lyrics::LyricsData::Synced(lines), .. } = media::lyrics_status() {
             let idx = lyrics::active_line_index(&lines, media::current_pos_ms());
             if HOST.with_borrow_mut(|h| { let c = h.last_lyric_idx != idx; h.last_lyric_idx = idx; c }) {
@@ -109,7 +110,13 @@ pub(super) unsafe fn on_tick() {
     if min_changed || STATE.with_borrow_mut(|s| s.sync_today()) {
         repaint_where(|w| matches!(w.kind, WidgetKind::Clock | WidgetKind::AnalogClock | WidgetKind::Month | WidgetKind::Custom | WidgetKind::Event | WidgetKind::Devices));
     }
-    repaint_where(|w| w.kind == WidgetKind::Spectrum);
+    if HOST.with_borrow(|h| h.wins.values().any(|w| w.inst.kind == WidgetKind::Spectrum)) {
+        let frame = AudioAnalyzer::snapshot();
+        let live = !frame.is_silent && frame.status == AudioStatus::Running;
+        if HOST.with_borrow_mut(|h| { let prev = h.last_spectrum_live; h.last_spectrum_live = live; live || prev }) {
+            repaint_where(|w| w.kind == WidgetKind::Spectrum);
+        }
+    }
     let running: Vec<String> = STATE.with_borrow(|s| s.timers.iter().filter(|(_, t)| t.running).map(|(k, _)| k.clone()).collect());
     if !running.is_empty() || !fired.is_empty() {
         STATE.with_borrow(|s| s.publish_timer_hud());
@@ -207,7 +214,8 @@ pub(crate) fn reposition(desktop_hwnd: HWND) {
 pub(crate) fn on_destroy() {
     media_cover::set_notify_hwnd(0);
     sysmon::set_visible_count(0);
-    let wins: Vec<WidgetWin> = HOST.with_borrow_mut(|h| h.wins.drain().map(|(_, v)| v).collect());
+    let wins: Vec<WidgetWin> = HOST.with_borrow_mut(|h| { h.last_spectrum_live = false; h.wins.drain().map(|(_, v)| v).collect() });
+    super::backdrop::clear_glass_cache();
     unsafe { for w in wins { host_counters::record_destroyed(&w.inst.id); if !w.hwnd.is_null() && IsWindow(w.hwnd) != 0 { KillTimer(w.hwnd, HOST_TIMER_ID); DestroyWindow(w.hwnd); } } }
     STATE.with_borrow_mut(|s| { s.flush_due_notes(None); s.hits.clear(); s.note_input_rects.clear(); s.note_row_rects.clear(); s.stack_rects.clear(); });
 }

@@ -91,6 +91,10 @@ pub(in crate::island) fn sync_and_step(want_audio: bool, fullscreen: bool, dt: f
             let frame = AudioAnalyzer::snapshot();
             let active = frame.status == AudioStatus::Running && !frame.is_silent;
             v.live = active;
+            if !active && v.energy < 0.001 && v.bass < 0.001 && v.droplets.is_empty() && v.bands.iter().all(|&b| b < 0.001) {
+                v.energy = 0.0; v.bass = 0.0; v.prev_bass = 0.0; v.bands = [0.0; NUM_BANDS]; v.prev_bands = [0.0; NUM_BANDS]; v.spawn_cd = 0.0;
+                return;
+            }
             let attack = 1.0 - (-dt * 28.0).exp();
             let release = 1.0 - (-dt * 11.0).exp();
             v.prev_bands = v.bands;
@@ -107,10 +111,12 @@ pub(in crate::island) fn sync_and_step(want_audio: bool, fullscreen: bool, dt: f
             v.bass = bass;
             v.energy += (raw_e - v.energy) * k_e;
         } else {
-            if v.sub.is_some() {
-                v.sub = None;
-            }
+            if v.sub.is_some() { v.sub = None; }
             v.live = false;
+            if v.energy < 0.001 && v.bass < 0.001 && v.droplets.is_empty() {
+                v.energy = 0.0; v.bass = 0.0; v.prev_bass = 0.0; v.bands = [0.0; NUM_BANDS]; v.prev_bands = [0.0; NUM_BANDS]; v.spawn_cd = 0.0;
+                return;
+            }
             let decay = (-dt * 10.0).exp();
             for b in &mut v.bands { *b *= decay; }
             v.prev_bass = v.bass;
@@ -124,6 +130,11 @@ pub(in crate::island) fn sync_and_step(want_audio: bool, fullscreen: bool, dt: f
             v.spawn_cd = (v.spawn_cd - dt).max(0.0);
         }
     });
+}
+
+/// Whether live non-silent audio energy or detached droplets are actively animating.
+pub(in crate::island) fn is_active() -> bool {
+    VIZ.with_borrow(|v| (v.live && v.energy > 0.005) || !v.droplets.is_empty())
 }
 
 pub(super) fn has_droplets() -> bool {

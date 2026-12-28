@@ -1,6 +1,6 @@
 //! Shared layered DIB + GDI+ vector primitives, transparency fallback, and high-contrast palette.
 #![allow(unsafe_op_in_unsafe_fn)]
-use std::{ffi::c_void, mem::size_of, ptr};
+use std::{cell::Cell, ffi::c_void, mem::size_of, ptr, time::{Duration, Instant}};
 use winrust_common::luna::{layout::dip_to_px, presets, tokens};
 use windows_sys::Win32::{
     Foundation::{HWND, POINT, RECT, SIZE},
@@ -14,6 +14,22 @@ use windows_sys::Win32::{
 
 pub(crate) const PX_PARGB: i32 = 0x000E_200B; // PixelFormat32bppPARGB
 const RIM_ALPHA: u8 = 46; // 18% white hairline
+const THEME_CACHE_TTL: Duration = Duration::from_secs(2);
+
+thread_local! {
+    static HC_CACHE: Cell<Option<(Instant, bool)>> = const { Cell::new(None) };
+    static TRANS_CACHE: Cell<Option<(Instant, bool)>> = const { Cell::new(None) };
+}
+
+fn cached_bool(slot: &'static std::thread::LocalKey<Cell<Option<(Instant, bool)>>>, probe: impl FnOnce() -> bool) -> bool {
+    let now = Instant::now();
+    if let Some((at, val)) = slot.with(Cell::get) {
+        if now.saturating_duration_since(at) < THEME_CACHE_TTL { return val; }
+    }
+    let val = probe();
+    slot.with(|c| c.set(Some((now, val))));
+    val
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Palette {
@@ -36,21 +52,25 @@ fn colorref_to_rgb(c: u32) -> u32 {
 }
 
 pub(crate) fn is_high_contrast() -> bool {
-    let mut hc = HIGHCONTRASTW { cbSize: size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
-    let ok = unsafe { SystemParametersInfoW(SPI_GETHIGHCONTRAST, hc.cbSize, (&mut hc as *mut HIGHCONTRASTW).cast(), 0) };
-    ok != 0 && (hc.dwFlags & HCF_HIGHCONTRASTON) != 0
+    cached_bool(&HC_CACHE, || {
+        let mut hc = HIGHCONTRASTW { cbSize: size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
+        let ok = unsafe { SystemParametersInfoW(SPI_GETHIGHCONTRAST, hc.cbSize, (&mut hc as *mut HIGHCONTRASTW).cast(), 0) };
+        ok != 0 && (hc.dwFlags & HCF_HIGHCONTRASTON) != 0
+    })
 }
 
 pub(crate) fn is_transparency_enabled() -> bool {
-    let mut dwm: i32 = 1;
-    let _ = unsafe { DwmIsCompositionEnabled(&mut dwm) };
-    if dwm == 0 { return false; }
-    let sub = crate::w(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-    let val = crate::w("EnableTransparency");
-    let mut data: u32 = 1;
-    let mut sz = size_of::<u32>() as u32;
-    let err = unsafe { RegGetValueW(HKEY_CURRENT_USER, sub.as_ptr(), val.as_ptr(), RRF_RT_REG_DWORD, ptr::null_mut(), (&mut data as *mut u32).cast(), &mut sz) };
-    err != 0 || data != 0
+    cached_bool(&TRANS_CACHE, || {
+        let mut dwm: i32 = 1;
+        let _ = unsafe { DwmIsCompositionEnabled(&mut dwm) };
+        if dwm == 0 { return false; }
+        let sub = crate::w(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+        let val = crate::w("EnableTransparency");
+        let mut data: u32 = 1;
+        let mut sz = size_of::<u32>() as u32;
+        let err = unsafe { RegGetValueW(HKEY_CURRENT_USER, sub.as_ptr(), val.as_ptr(), RRF_RT_REG_DWORD, ptr::null_mut(), (&mut data as *mut u32).cast(), &mut sz) };
+        err != 0 || data != 0
+    })
 }
 
 impl Palette {
@@ -166,10 +186,12 @@ impl Canvas {
         let rad = self.px(radius_dip) as f32;
         let (rw, rh) = ((self.w as f32 - stroke).max(1.0), (self.h as f32 - stroke).max(1.0));
         let drew_glass = is_transparency_enabled() && !is_high_contrast() && self.screen_pos.is_some_and(|(sx, sy)| unsafe {
-            super::backdrop::paint_widget_glass(self.bits, self.w, self.h, sx, sy, rad, &winrust_common::luna::glass_lens::LensStyle::widget_glass())
+            super::backdrop::paint_widget_glass(self.bits, self.w, self.h, sx, sy, rad, super::backdrop::STYLE_GLASS, &winrust_common::luna::glass_lens::LensStyle::widget_glass())
         });
-        if !drew_glass { self.fill_round_rect(0.5 * stroke, 0.5 * stroke, rw, rh, rad, pal.bg_argb); }
-        self.stroke_round_rect(0.5 * stroke, 0.5 * stroke, rw, rh, rad, stroke, pal.rim_argb);
+        if !drew_glass {
+            self.fill_round_rect(0.5 * stroke, 0.5 * stroke, rw, rh, rad, pal.bg_argb);
+            self.stroke_round_rect(0.5 * stroke, 0.5 * stroke, rw, rh, rad, stroke, pal.rim_argb);
+        }
     }
 
     pub(crate) fn fill_round_rect(&self, x: f32, y: f32, w: f32, h: f32, r: f32, argb: u32) {

@@ -112,7 +112,7 @@ pub(crate) fn draw_oled_card_bg(
     let rad = c.px(tokens::WIDGET_RADIUS) as f32;
     let (rw, rh) = ((c.w as f32 - stroke).max(1.0), (c.h as f32 - stroke).max(1.0));
     let drew_glass = super::surface::is_transparency_enabled() && c.screen_pos.is_some_and(|(sx, sy)| unsafe {
-        super::backdrop::paint_widget_glass(c.bits, c.w, c.h, sx, sy, rad, &winrust_common::luna::glass_lens::LensStyle::widget_oled())
+        super::backdrop::paint_widget_glass(c.bits, c.w, c.h, sx, sy, rad, super::backdrop::STYLE_OLED, &winrust_common::luna::glass_lens::LensStyle::widget_oled())
     });
     if !drew_glass { c.fill_round_rect(0.5 * stroke, 0.5 * stroke, rw, rh, rad, tokens::argb(OLED_BG_RGB, 246)); }
     if let Some(rgb) = glow_rgb {
@@ -121,8 +121,14 @@ pub(crate) fn draw_oled_card_bg(
         let ry = (c.h as f32 * 0.72).max(48.0);
         draw_radial_glow(c, c.w as f32 * glow_pos.0, c.h as f32 * glow_pos.1, rx, ry, rgb, boost);
     }
-    let rim_a = 30u8.saturating_add((hover_t.clamp(0.0, 1.0) * 34.0).round() as u8);
-    c.stroke_round_rect(0.5 * stroke, 0.5 * stroke, rw, rh, rad, stroke, tokens::argb(0xFFFFFF, rim_a));
+    let hover = hover_t.clamp(0.0, 1.0);
+    if !drew_glass {
+        let rim_a = 30u8.saturating_add((hover * 34.0).round() as u8);
+        c.stroke_round_rect(0.5 * stroke, 0.5 * stroke, rw, rh, rad, stroke, tokens::argb(0xFFFFFF, rim_a));
+    } else if hover > 0.01 {
+        let rim_a = (hover * 36.0).round() as u8;
+        c.stroke_round_rect(0.5 * stroke, 0.5 * stroke, rw, rh, rad, stroke, tokens::argb(0xFFFFFF, rim_a));
+    }
 }
 
 pub(crate) fn draw_h_grad_round_rect(c: &Canvas, x: f32, y: f32, w: f32, h: f32, r: f32, c1: u32, c2: u32) {

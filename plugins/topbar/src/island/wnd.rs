@@ -136,24 +136,12 @@ pub(super) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
             // full frame rate only while the shape moves; the equalizer alone gets 20 fps; at rest ten looks a second
             let (hover, alpha, burst) = ST.with_borrow(|s| (s.hover, s.alpha, t < s.burst));
             let shape_moves = ST.with_borrow(|s| s.vw.abs() > 1.0 || s.vh.abs() > 1.0 || (s.alpha > 0.0 && s.alpha < 1.0 && s.alpha != NUB_ALPHA));
-            let ms = if shape_moves || changed {
-                FRAME_MS
-            } else if waiting || burst {
-                FRAME_MS * 2 // the pointer rests on the edge, or the volume is about to change
-            } else if moving {
-                50 // only the equalizer moves
-            } else if hover || asking {
-                FRAME_MS * 4 // watching the pointer over the buttons
-            } else {
-                if ST.with_borrow_mut(|s| {
-                    let due = t.saturating_sub(s.last_top) >= 1000;
-                    if due {
-                        s.last_top = t;
-                    }
-                    due
-                }) {
-                    retop(h);
-                }
+            let ms = if shape_moves || changed { FRAME_MS }
+            else if waiting || burst { FRAME_MS * 2 } // pointer rests on edge, or volume about to change
+            else if moving { if pro::enabled() { if pro::viz::is_active() { 33 } else { WATCH_MS } } else { 50 } }
+            else if hover || asking { FRAME_MS * 4 } // watching pointer over buttons
+            else {
+                if ST.with_borrow_mut(|s| { let due = t.saturating_sub(s.last_top) >= 1000; if due { s.last_top = t; } due }) { retop(h); }
                 WATCH_MS
             };
             // the media is read on time whatever moves: the equalizer's 50 ms ticks used to skip the poll for good
