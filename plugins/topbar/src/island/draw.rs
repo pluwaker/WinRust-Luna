@@ -55,13 +55,9 @@ pub(super) unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>, alert: 
     let hud = ST.with_borrow(|s| s.hud.as_ref().map(|h| (h.glyph, h.text.clone(), h.level)));
     let (w, h) = (sc(lw.round() as i32).max(2), sc(lh.round() as i32).max(2));
     let gap = top_y() - crate::barmon::top();
-
     let screen = GetDC(null_mut());
     let (dc, bits, mask_ptr) = super::canvas::prepare(screen, w, h);
-    if dc.is_null() || bits.is_null() || mask_ptr.is_null() {
-        ReleaseDC(null_mut(), screen);
-        return;
-    }
+    if dc.is_null() || bits.is_null() || mask_ptr.is_null() { ReleaseDC(null_mut(), screen); return; }
     let px = std::slice::from_raw_parts_mut(bits, (w * h) as usize);
 
     let p = pal();
@@ -82,21 +78,21 @@ pub(super) unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>, alert: 
     let (bg, line) = (mix(mix(bg, white, 0.5), bg, grown), mix(mix(bg, white, 0.5), line, grown));
     let wash = |k: f32| mix(bg, white, k);
     let dib = |c: u32| (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255); // COLORREF -> DIB pixel
-    px.fill(dib(line));
     let inset = sc(1).max(1) as f32;
-    let (iy, ih) = if notch() { (0.0, h as f32 - inset) } else { (inset, h as f32 - 2.0 * inset) };
-    let bg_argb = 0xFF00_0000 | dib(if pro::enabled() { pro::shape::OLED_BG } else { bg });
-    if let Some(wv) = wave { pro::shape::fill_wavy_body(dc, w, h, radius, notch(), inset, bg_argb, wv); } else { gp_rounded(dc, inset, iy, w as f32 - 2.0 * inset, ih, (radius - 2.0 * inset).max(1.0), notch(), bg_argb); }
-    let see = resolve_island_opacity(i18n::style::bar_opacity(), crate::opt(Opt::IslandOpacity), crate::mac());
-    let bg_a = opacity_to_alpha(see);
-    let interactive = ST.with_borrow(|s| !s.through);
-    let eff_bg_a = if interactive { bg_a.max(1) } else { bg_a };
-    let mut bg_snap = Vec::new();
-    if bg_a < 255 {
-        GdiFlush();
-        for p in px.iter_mut() { *p &= 0x00FF_FFFF; }
-        bg_snap.extend_from_slice(px);
+    let orig = screens::origin(crate::barmon::rect(), w, gap);
+    let body_h = wave.map_or(h, |wv| (h as f32 - wv.drop_room).round().clamp(4.0, h as f32) as i32);
+    let island_glass = crate::luna::active() && !alert && crate::luna::glass_bar::paint_island_glass(hwnd, px, w, h, orig.x, orig.y, body_h, radius * 0.5, notch());
+    if !island_glass {
+        px.fill(dib(line));
+        let (iy, ih) = if notch() { (0.0, h as f32 - inset) } else { (inset, h as f32 - 2.0 * inset) };
+        let bg_argb = 0xFF00_0000 | dib(if pro::enabled() { pro::shape::OLED_BG } else { bg });
+        if let Some(wv) = wave { pro::shape::fill_wavy_body(dc, w, h, radius, notch(), inset, bg_argb, wv); } else { gp_rounded(dc, inset, iy, w as f32 - 2.0 * inset, ih, (radius - 2.0 * inset).max(1.0), notch(), bg_argb); }
     }
+    let see = if island_glass { 100 } else { resolve_island_opacity(i18n::style::bar_opacity(), crate::opt(Opt::IslandOpacity), crate::mac()) };
+    let bg_a = opacity_to_alpha(see);
+    let eff_bg_a = if ST.with_borrow(|s| !s.through) { bg_a.max(1) } else { bg_a };
+    let mut bg_snap = Vec::new();
+    if bg_a < 255 { GdiFlush(); for p in px.iter_mut() { *p &= 0x00FF_FFFF; } bg_snap.extend_from_slice(px); }
     let _pm = winrust_common::dwrite::premultiplied_scope(bg_a < 255);
     SetBkMode(dc, TRANSPARENT as i32);
     winrust_common::dwrite::begin_text_frame(dc, w, h); // one pass for all the labels: an open frame draws a dozen

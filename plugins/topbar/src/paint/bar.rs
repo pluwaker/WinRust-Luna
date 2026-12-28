@@ -14,13 +14,13 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     let h = cr.bottom;
     if cr.right <= 0 || h <= 0 { EndPaint(hwnd, &ps); return; }
     let alpha = bar_alpha();
-    let per_pixel = alpha < 255;
+    let luna_glass = crate::luna::glass_bar::dock_glass_active();
+    let per_pixel = alpha < 255 || luna_glass;
     let dib = style().glass() || per_pixel || crate::dim::enabled();
     let previous = FRAME.get().bmp;
     let (dc, bits) = FRAME.with(|slot| frame_buffer(slot, wdc, cr.right, h, dib));
     if dc.is_null() { EndPaint(hwnd, &ps); return; }
-    // Keep the other pixels and the animation timers from the last full frame.
-    if previous == FRAME.get().bmp && !vert() && layer_matches(hwnd, style().glass() || per_pixel) && super::strip::repaint(hwnd, wdc, dc, bits, cr, ps.rcPaint, alpha) { EndPaint(hwnd, &ps); return; }
+    if previous == FRAME.get().bmp && !vert() && !luna_glass && layer_matches(hwnd, style().glass() || per_pixel) && super::strip::repaint(hwnd, wdc, dc, bits, cr, ps.rcPaint, alpha) { EndPaint(hwnd, &ps); return; }
     BUSY.set(false); super::strip::note_frame(cr, alpha);
     if style().glass() && !bits.is_null() {
         std::slice::from_raw_parts_mut(bits, (cr.right * h) as usize).fill(0);
@@ -34,7 +34,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         liquid::home(mac_dock().then(|| (bar_x_w().0, bar_top())));
         liquid::base(hwnd, bits, cr.right, h, mac::radius(h), liquid::Mat::Bar, true);
         liquid::home(None);
-    } else if crate::luna::active() && per_pixel && !bits.is_null() {
+    } else if luna_glass && !bits.is_null() {
         luna_mask = crate::luna::glass_bar::paint_dock_glass(hwnd, bits, cr.right, h, alpha);
         if luna_mask.is_none() { BitBlt(dc, 0, 0, cr.right, h, bg_layer(wdc, cr), 0, 0, SRCCOPY); bg = take_background(bits, cr.right, h); }
     } else {
@@ -42,7 +42,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         BitBlt(dc, 0, 0, cr.right, h, bg_layer(wdc, cr), 0, 0, SRCCOPY);
         if per_pixel { bg = take_background(bits, cr.right, h); }
     }
-    let _pm = winrust_common::dwrite::premultiplied_scope(!style().glass() && alpha < 255);
+    let _pm = winrust_common::dwrite::premultiplied_scope(!style().glass() && per_pixel);
     SetBkMode(dc, TRANSPARENT as i32);
     let [f_txt, f_small, f_glyph, f_bold] = bar_fonts();
     let of = SelectObject(dc, f_txt);

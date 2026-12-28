@@ -190,7 +190,7 @@ unsafe fn render(hwnd: HWND, snap: &SnapKey, hover: Option<Slot>) {
         (dc, bits, s.f_text, s.f_icon)
     });
     if dc.is_null() || bits.is_null() { ReleaseDC(null_mut(), screen); return; }
-    let data = DrawData { dpi: snap.dpi, top_gap_dip: snap.top_gap_dip, screen_pos: (rect[0], rect[1]), net: snap.net, vol_pct: snap.vol_pct, muted: snap.muted, bat_pct: snap.bat_pct, bat_ac: snap.bat_ac, lang: &snap.lang, unread: snap.unread, quiet: snap.quiet, time: &snap.time, vol_text: &vol_text };
+    let data = DrawData { hwnd, dpi: snap.dpi, top_gap_dip: snap.top_gap_dip, screen_pos: (rect[0], rect[1]), net: snap.net, vol_pct: snap.vol_pct, muted: snap.muted, bat_pct: snap.bat_pct, bat_ac: snap.bat_ac, lang: &snap.lang, unread: snap.unread, quiet: snap.quiet, time: &snap.time, vol_text: &vol_text };
     capsule_draw::paint_frame(dc, bits, w, h, &data, &lay, hover, f_text, f_icon);
 
     let (dst, size, src) = (POINT { x: rect[0], y: rect[1] }, SIZE { cx: w, cy: h }, POINT { x: 0, y: 0 });

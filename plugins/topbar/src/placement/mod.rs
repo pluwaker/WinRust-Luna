@@ -81,12 +81,12 @@ pub(super) unsafe fn place(hwnd: HWND) {
     let dwm = DwmSetWindowAttribute(hwnd, 33, &corner as *const i32 as _, 4) == 0;
     mac_glass(hwnd);
     liquid::aside(hwnd, mac_dock());
-    let rgn = if luna_pill {
+    let rgn = if luna::glass_bar::dock_glass_active() {
+        null_mut()
+    } else if luna_pill {
         let d = winrust_common::luna::layout::dip_to_px(winrust_common::luna::tokens::DOCK_RADIUS * 2, luna::dpi());
         CreateRoundRectRgn(0, 0, w + 1, bar_h() + 1, d, d)
-    } else if bar_needs_rgn(dock(), mac(), style().square(), dwm) {
-        CreateRoundRectRgn(0, 0, w + 1, bar_h() + 1, bar_h(), bar_h())
-    } else { null_mut() };
+    } else if bar_needs_rgn(dock(), mac(), style().square(), dwm) { CreateRoundRectRgn(0, 0, w + 1, bar_h() + 1, bar_h(), bar_h()) } else { null_mut() };
     SetWindowRgn(hwnd, rgn, 1);
     if vert() {
         SetWindowPos(hwnd, HWND_TOPMOST, bar_x(), my, bar_h(), cy, SWP_NOACTIVATE | SWP_NOZORDER);

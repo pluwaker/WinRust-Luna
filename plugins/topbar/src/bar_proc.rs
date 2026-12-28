@@ -209,7 +209,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
                 return 0;
             }
             fly::close_now();
-            liquid::refresh(hwnd);
+            liquid::refresh(hwnd); luna::glass_bar::invalidate_glass_cache();
             reset_drift_gate();
             DISPLAY_AT.set(now_ms());
             barmon::apply();
@@ -220,7 +220,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         WM_DISPLAYCHANGE => {
             snapview::invalidate_monitors();
             fly::close_now();
-            liquid::refresh(hwnd);
+            liquid::refresh(hwnd); luna::glass_bar::invalidate_glass_cache();
             reset_drift_gate();
             DISPLAY_AT.set(now_ms());
             barmon::apply(); // the chosen monitor may have come, gone or moved
@@ -234,8 +234,10 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         // any leftover Safely Remove icon once the last removable device is confirmed gone.
         0x0219 if wp == 0x8004 || wp == 0x8003 => { SetTimer(hwnd, EJECT_TIMER, 2000, None); }
         // the wallpaper changed: the glass shows the new one (a moment later, once it is on screen)
-        WM_SETTINGCHANGE if wp == 0x14 && mac_dock() => {
-            SetTimer(hwnd, 43, 700, None);
+        WM_SETTINGCHANGE if wp == 0x14 => {
+            luna::glass_bar::invalidate_glass_cache();
+            if mac_dock() { SetTimer(hwnd, 43, 700, None); }
+            else if luna::active() { InvalidateRect(hwnd, null(), 0); luna::refresh(); island::update(); }
         }
         WM_SETTINGCHANGE if wp == SPI_SETWORKAREA as usize => {
             if work_area_drifted() && may_fix_drift() { fix_work_area_drift(hwnd); }

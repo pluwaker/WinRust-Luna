@@ -15,6 +15,7 @@ const G_BELL: &str = "\u{EA8F}";
 const G_BELL_QUIET: &str = "\u{E7ED}";
 
 pub(super) struct DrawData<'a> {
+    pub(super) hwnd: HWND,
     pub(super) dpi: u32,
     pub(super) top_gap_dip: u8,
     pub(super) screen_pos: (i32, i32),
@@ -146,10 +147,7 @@ pub(super) unsafe fn paint_frame(dc: HDC, bits: *mut u32, w: i32, h: i32, data: 
     } else { None };
     let rad = layout::dip_to_px(BOTTOM_RADIUS_DIP, data.dpi) as f32;
     let floating = data.top_gap_dip > 0;
-    let glass_ok = unsafe {
-        let style = winrust_common::luna::glass_lens::LensStyle::capsule();
-        winrust_common::luna::glass_lens::paint_screen_glass(bits, w, h, data.screen_pos.0, data.screen_pos.1, if floating { h as f32 * 0.5 } else { rad }, !floating, &style)
-    };
+    let glass_ok = super::glass_bar::paint_capsule_glass(data.hwnd, bits, w, h, data.screen_pos.0, data.screen_pos.1, if floating { h as f32 * 0.5 } else { rad }, !floating);
     draw_chrome(dc, w, h, data.dpi, floating, glass_ok, hover_px, bat_px, badge_px);
     GdiFlush();
 

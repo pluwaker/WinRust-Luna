@@ -8,6 +8,7 @@ mod capsule;
 mod capsule_draw;
 pub(crate) mod dock_fx;
 pub(crate) mod glass_bar;
+mod glass_cache;
 mod hit;
 mod media_cover;
 pub(crate) mod media_pub;
@@ -81,6 +82,7 @@ pub(crate) fn work_area(mon: [i32; 4], bottom_bar: bool, own_work: [i32; 4]) -> 
 
 /// Reloads `winrust_common::luna` profile state and creates/updates or destroys the top-right status capsule.
 pub(crate) unsafe fn reload(hwnd: HWND) {
+    glass_bar::invalidate_glass_cache();
     i18n::luna::reload();
     let prof = i18n::luna::load();
     let on = prof.enabled;

@@ -103,6 +103,8 @@ thread_local! {
     static SYS_FONT: RefCell<Option<(u32, String, LOGFONTW)>> = const { RefCell::new(None) };
 }
 
+pub(crate) fn is_live() -> bool { LIVE_MODE.get() }
+
 // ---------- Geometry & Gaussian Shadow Helpers ----------
 
 pub fn norm_rect(a: POINT, b: POINT) -> RECT { RECT { left: a.x.min(b.x), top: a.y.min(b.y), right: a.x.max(b.x), bottom: a.y.max(b.y) } }

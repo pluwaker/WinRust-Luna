@@ -1,5 +1,6 @@
 //! Luna M3 desktop widget host, layered renderers, and edit-mode overlay surface.
 
+mod backdrop;
 mod host;
 mod host_anim;
 mod host_counters;

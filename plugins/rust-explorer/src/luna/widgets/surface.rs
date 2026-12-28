@@ -166,7 +166,7 @@ impl Canvas {
         let rad = self.px(radius_dip) as f32;
         let (rw, rh) = ((self.w as f32 - stroke).max(1.0), (self.h as f32 - stroke).max(1.0));
         let drew_glass = is_transparency_enabled() && !is_high_contrast() && self.screen_pos.is_some_and(|(sx, sy)| unsafe {
-            winrust_common::luna::glass_lens::paint_screen_glass(self.bits, self.w, self.h, sx, sy, rad, false, &winrust_common::luna::glass_lens::LensStyle::widget_glass())
+            super::backdrop::paint_widget_glass(self.bits, self.w, self.h, sx, sy, rad, &winrust_common::luna::glass_lens::LensStyle::widget_glass())
         });
         if !drew_glass { self.fill_round_rect(0.5 * stroke, 0.5 * stroke, rw, rh, rad, pal.bg_argb); }
         self.stroke_round_rect(0.5 * stroke, 0.5 * stroke, rw, rh, rad, stroke, pal.rim_argb);

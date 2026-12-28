@@ -2,8 +2,12 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 use std::{mem::size_of, ptr::null_mut};
 use windows_sys::Win32::{
-    Graphics::Gdi::*,
-    UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN},
+    Foundation::HWND,
+    Graphics::{Dwm::DwmFlush, Gdi::*},
+    UI::WindowsAndMessaging::{
+        GetSystemMetrics, IsWindowVisible, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetWindowDisplayAffinity,
+    },
 };
 
 /// Optical parameters for a curved-corner Liquid Glass lens surface.
@@ -20,19 +24,37 @@ pub struct LensStyle {
 
 impl LensStyle {
     pub const fn widget_glass() -> Self {
-        Self { tint_rgb: 0x12141C, tint_alpha: 118, blur_radius: 7, bezel_px: 26.0, refract_px: 12.0, dispersion: 0.24, rim_strength: 0.90 }
+        Self { tint_rgb: 0x12141C, tint_alpha: 104, blur_radius: 7, bezel_px: 28.0, refract_px: 14.0, dispersion: 0.28, rim_strength: 0.95 }
     }
     pub const fn widget_oled() -> Self {
-        Self { tint_rgb: 0x0B0C10, tint_alpha: 168, blur_radius: 6, bezel_px: 24.0, refract_px: 11.0, dispersion: 0.22, rim_strength: 0.85 }
+        Self { tint_rgb: 0x0B0C10, tint_alpha: 136, blur_radius: 6, bezel_px: 26.0, refract_px: 13.0, dispersion: 0.26, rim_strength: 0.92 }
     }
     pub const fn capsule() -> Self {
-        Self { tint_rgb: 0x0E1016, tint_alpha: 145, blur_radius: 5, bezel_px: 16.0, refract_px: 8.5, dispersion: 0.22, rim_strength: 0.92 }
+        Self { tint_rgb: 0x0E1016, tint_alpha: 122, blur_radius: 5, bezel_px: 18.0, refract_px: 10.0, dispersion: 0.26, rim_strength: 0.95 }
     }
     pub const fn dock(tint_rgb: u32, bar_alpha: u8) -> Self {
-        let raw = bar_alpha as u32 * 58 / 100;
-        let ta = (if raw < 72 { 72 } else if raw > 185 { 185 } else { raw }) as u8;
-        Self { tint_rgb, tint_alpha: ta, blur_radius: 7, bezel_px: 22.0, refract_px: 11.0, dispersion: 0.24, rim_strength: 0.95 }
+        let raw = 82 + bar_alpha as u32 * 58 / 255;
+        let ta = (if raw > 140 { 140 } else { raw }) as u8;
+        Self { tint_rgb, tint_alpha: ta, blur_radius: 6, bezel_px: 26.0, refract_px: 14.0, dispersion: 0.28, rim_strength: 1.0 }
     }
+    pub const fn island() -> Self {
+        Self { tint_rgb: 0x0B0C10, tint_alpha: 144, blur_radius: 6, bezel_px: 24.0, refract_px: 13.0, dispersion: 0.28, rim_strength: 0.96 }
+    }
+}
+
+/// Computes a virtual-screen-clamped capture rect `(sx, sy, bw, bh)` and exact local origin `(ox, oy)`
+/// such that `sx + ox == screen_x` and `sy + oy == screen_y` even when flush against screen edges.
+pub fn capture_bounds(screen_x: i32, screen_y: i32, w: i32, h: i32, margin: i32, virt: [i32; 4]) -> (i32, i32, i32, i32, i32, i32) {
+    let [vx, vy, vw, vh] = virt;
+    let m = margin.max(0);
+    let (vr, vb) = (vx + vw.max(1), vy + vh.max(1));
+    let sx = (screen_x - m).max(vx);
+    let sy = (screen_y - m).max(vy);
+    let ex = (screen_x + w + m).min(vr);
+    let ey = (screen_y + h + m).min(vb);
+    let bw = (ex - sx).max(1);
+    let bh = (ey - sy).max(1);
+    (sx, sy, bw, bh, screen_x - sx, screen_y - sy)
 }
 
 /// Exact signed distance and outward unit normal for a rounded box (or top-attached notch when `square_top`).
@@ -78,10 +100,8 @@ fn box_blur_pass(src: &[u32], dst: &mut [u32], w: usize, h: usize, r: usize, hor
     if horiz {
         for y in 0..h {
             let row = y * w;
-            let (mut sr, mut sg, mut sb) = (0u32, 0u32, 0u32);
             let p0 = src[row];
-            let (r0, g0, b0) = ((p0 >> 16) & 255, (p0 >> 8) & 255, p0 & 255);
-            sr += r0 * (r + 1) as u32; sg += g0 * (r + 1) as u32; sb += b0 * (r + 1) as u32;
+            let (mut sr, mut sg, mut sb) = (((p0 >> 16) & 255) * (r + 1) as u32, ((p0 >> 8) & 255) * (r + 1) as u32, (p0 & 255) * (r + 1) as u32);
             for i in 1..=r {
                 let p = src[row + i.min(w - 1)];
                 sr += (p >> 16) & 255; sg += (p >> 8) & 255; sb += p & 255;
@@ -97,10 +117,8 @@ fn box_blur_pass(src: &[u32], dst: &mut [u32], w: usize, h: usize, r: usize, hor
         }
     } else {
         for x in 0..w {
-            let (mut sr, mut sg, mut sb) = (0u32, 0u32, 0u32);
             let p0 = src[x];
-            let (r0, g0, b0) = ((p0 >> 16) & 255, (p0 >> 8) & 255, p0 & 255);
-            sr += r0 * (r + 1) as u32; sg += g0 * (r + 1) as u32; sb += b0 * (r + 1) as u32;
+            let (mut sr, mut sg, mut sb) = (((p0 >> 16) & 255) * (r + 1) as u32, ((p0 >> 8) & 255) * (r + 1) as u32, (p0 & 255) * (r + 1) as u32);
             for i in 1..=r {
                 let p = src[i.min(h - 1) * w + x];
                 sr += (p >> 16) & 255; sg += (p >> 8) & 255; sb += p & 255;
@@ -124,30 +142,30 @@ fn sample_bilinear(img: &[u32], w: i32, h: i32, x: f32, y: f32) -> (f32, f32, f3
     let (x0, y0) = (fx.floor() as i32, fy.floor() as i32);
     let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
     let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
-    let (wu, hu) = (w as usize, 1usize);
-    let p00 = img[y0 as usize * wu + x0 as usize * hu];
+    let wu = w as usize;
+    let p00 = img[y0 as usize * wu + x0 as usize];
     let p10 = img[y0 as usize * wu + x1 as usize];
     let p01 = img[y1 as usize * wu + x0 as usize];
     let p11 = img[y1 as usize * wu + x1 as usize];
-    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
     let ch = |sh: u32| {
-        let top = lerp(((p00 >> sh) & 255) as f32, ((p10 >> sh) & 255) as f32, tx);
-        let bot = lerp(((p01 >> sh) & 255) as f32, ((p11 >> sh) & 255) as f32, tx);
-        lerp(top, bot, ty)
+        let top = ((p00 >> sh) & 255) as f32 + (((p10 >> sh) & 255) as f32 - ((p00 >> sh) & 255) as f32) * tx;
+        let bot = ((p01 >> sh) & 255) as f32 + (((p11 >> sh) & 255) as f32 - ((p01 >> sh) & 255) as f32) * tx;
+        top + (bot - top) * ty
     };
     (ch(16), ch(8), ch(0))
 }
 
-/// Renders an optical curved-corner glass lens over `backdrop` (`bw × bh` with `margin` around `0..w × 0..h`) into `dst` (premultiplied BGRA).
+/// Renders an optical curved-corner glass lens over `backdrop` (`bw × bh`) aligned so `(0, 0)` maps to `(ox, oy)`.
 #[allow(clippy::too_many_arguments)]
-pub fn render_lens(
+pub fn render_lens_at(
     dst: &mut [u32],
     w: i32,
     h: i32,
     backdrop: &[u32],
     bw: i32,
     bh: i32,
-    margin: i32,
+    ox: f32,
+    oy: f32,
     radius: f32,
     square_top: bool,
     style: &LensStyle,
@@ -166,9 +184,7 @@ pub fn render_lens(
 
     let (tr, tg, tb) = (((style.tint_rgb >> 16) & 255) as f32, ((style.tint_rgb >> 8) & 255) as f32, (style.tint_rgb & 255) as f32);
     let ta = style.tint_alpha as f32 / 255.0;
-    let inv_ta = 1.0 - ta;
     let bezel = style.bezel_px.max(4.0);
-    let mf = margin as f32;
     let (wf, hf) = (w as f32, h as f32);
 
     for y in 0..h {
@@ -186,26 +202,17 @@ pub fn render_lens(
             let shift = bend * style.refract_px;
             let sharp_mix = (u * u * 1.15).clamp(0.0, 0.94);
 
-            // Sample blurred interior + chromatically dispersed sharp refracted rim pulled inward along (-nx, -ny).
-            let bx = xf + mf - nx * shift * 0.45;
-            let by = yf + mf - ny * shift * 0.45;
-            let (blr, blg, blb) = sample_bilinear(&blur_a, bw, bh, bx, by);
+            let (blr, blg, blb) = sample_bilinear(&blur_a, bw, bh, xf + ox - nx * shift * 0.45, yf + oy - ny * shift * 0.45);
             let disp = style.dispersion * u;
-            let (sr, _, _) = sample_bilinear(backdrop, bw, bh, xf + mf - nx * shift * (1.0 + disp), yf + mf - ny * shift * (1.0 + disp));
-            let (_, sg, _) = sample_bilinear(backdrop, bw, bh, xf + mf - nx * shift, yf + mf - ny * shift);
-            let (_, _, sb) = sample_bilinear(backdrop, bw, bh, xf + mf - nx * shift * (1.0 - disp), yf + mf - ny * shift * (1.0 - disp));
+            let (sr, _, _) = sample_bilinear(backdrop, bw, bh, xf + ox - nx * shift * (1.0 + disp), yf + oy - ny * shift * (1.0 + disp));
+            let (_, sg, _) = sample_bilinear(backdrop, bw, bh, xf + ox - nx * shift, yf + oy - ny * shift);
+            let (_, _, sb) = sample_bilinear(backdrop, bw, bh, xf + ox - nx * shift * (1.0 - disp), yf + oy - ny * shift * (1.0 - disp));
 
-            let mut r = blr + (sr - blr) * sharp_mix;
-            let mut g = blg + (sg - blg) * sharp_mix;
-            let mut b = blb + (sb - blb) * sharp_mix;
-
-            // Glass tint (slightly lighter near the refracting rim so the lens thickness reads cleanly).
             let rim_thin = 1.0 - 0.30 * u * u;
-            r = r * (1.0 - ta * rim_thin) + tr * ta * rim_thin;
-            g = g * (1.0 - ta * rim_thin) + tg * ta * rim_thin;
-            b = b * (1.0 - ta * rim_thin) + tb * ta * rim_thin;
+            let mut r = (blr + (sr - blr) * sharp_mix) * (1.0 - ta * rim_thin) + tr * ta * rim_thin;
+            let mut g = (blg + (sg - blg) * sharp_mix) * (1.0 - ta * rim_thin) + tg * ta * rim_thin;
+            let mut b = (blb + (sb - blb) * sharp_mix) * (1.0 - ta * rim_thin) + tb * ta * rim_thin;
 
-            // Dual Fresnel specular highlight (top-left light + opposing bottom-right caustic edge).
             let dir_tl = (-(nx * 0.62 + ny * 0.78)).max(0.0);
             let dir_br = (nx * 0.55 + ny * 0.83).max(0.0);
             let edge = (1.0 - inside / 2.2).clamp(0.0, 1.0);
@@ -215,61 +222,76 @@ pub fn render_lens(
             g = (g + spec).min(255.0);
             b = (b + spec * 1.03).min(255.0);
 
-            // Subtle inner dark hairline for optical depth.
-            let dark_band = if inside >= 1.2 && inside <= 2.4 { 0.10 * (1.0 - dir_tl) } else { 0.0 };
-            r *= 1.0 - dark_band; g *= 1.0 - dark_band; b *= 1.0 - dark_band;
-
-            let _ = inv_ta;
+            if (1.2..=2.4).contains(&inside) {
+                let dark = 1.0 - 0.10 * (1.0 - dir_tl);
+                r *= dark; g *= dark; b *= dark;
+            }
             let a = (cov * 255.0).round() as u32;
-            let rp = (r * cov).round() as u32;
-            let gp = (g * cov).round() as u32;
-            let bp = (b * cov).round() as u32;
-            dst[row + x as usize] = (a << 24) | (rp << 16) | (gp << 8) | bp;
+            dst[row + x as usize] = (a << 24) | ((r * cov).round() as u32) << 16 | ((g * cov).round() as u32) << 8 | (b * cov).round() as u32;
         }
     }
 }
 
-/// Captures the non-layered backdrop behind `(screen_x, screen_y, w, h)` and renders a curved-corner lens into `bits`.
+/// Renders an optical curved-corner glass lens over `backdrop` (`bw × bh` with symmetric `margin` around `0..w × 0..h`).
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn paint_screen_glass(
-    bits: *mut u32,
-    w: i32,
-    h: i32,
-    screen_x: i32,
-    screen_y: i32,
-    radius: f32,
-    square_top: bool,
-    style: &LensStyle,
+pub fn render_lens(
+    dst: &mut [u32], w: i32, h: i32, backdrop: &[u32], bw: i32, bh: i32,
+    margin: i32, radius: f32, square_top: bool, style: &LensStyle,
+) {
+    render_lens_at(dst, w, h, backdrop, bw, bh, margin as f32, margin as f32, radius, square_top, style);
+}
+
+/// Captures `(sx, sy, bw, bh)` from the screen while excluding visible `exclude` windows via `WDA_EXCLUDEFROMCAPTURE`.
+pub unsafe fn capture_screen_excluding(exclude: &[HWND], sx: i32, sy: i32, bw: i32, bh: i32) -> Option<Vec<u32>> {
+    if bw <= 0 || bh <= 0 { return None; }
+    let vis: Vec<HWND> = exclude.iter().copied().filter(|&h| !h.is_null() && IsWindowVisible(h) != 0).collect();
+    for &h in &vis { SetWindowDisplayAffinity(h, 0x11); }
+    if !vis.is_empty() { DwmFlush(); }
+    let scr = GetDC(null_mut());
+    let out = if !scr.is_null() {
+        let dc = CreateCompatibleDC(scr);
+        let mut bi: BITMAPINFO = std::mem::zeroed();
+        bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: bw, biHeight: -bh, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..std::mem::zeroed() };
+        let mut cap_bits = null_mut();
+        let bmp = CreateDIBSection(scr, &bi, DIB_RGB_COLORS, &mut cap_bits, null_mut(), 0);
+        let px = if !dc.is_null() && !bmp.is_null() && !cap_bits.is_null() {
+            let old = SelectObject(dc, bmp);
+            BitBlt(dc, 0, 0, bw, bh, scr, sx, sy, SRCCOPY);
+            GdiFlush();
+            let v = std::slice::from_raw_parts(cap_bits as *const u32, (bw * bh) as usize).to_vec();
+            SelectObject(dc, old);
+            Some(v)
+        } else { None };
+        if !bmp.is_null() { DeleteObject(bmp); }
+        if !dc.is_null() { DeleteDC(dc); }
+        ReleaseDC(null_mut(), scr);
+        px
+    } else { None };
+    for &h in &vis { SetWindowDisplayAffinity(h, 0); }
+    out
+}
+
+/// Captures behind `(screen_x, screen_y, w, h)` excluding `exclude` and renders a curved-corner lens into `bits`.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn paint_screen_glass_behind(
+    exclude: &[HWND], bits: *mut u32, w: i32, h: i32, screen_x: i32, screen_y: i32,
+    radius: f32, square_top: bool, style: &LensStyle,
 ) -> bool {
     if bits.is_null() || w <= 0 || h <= 0 { return false; }
     let margin = (style.refract_px.ceil() as i32 + style.blur_radius).clamp(6, 28);
-    let (bw, bh) = (w + margin * 2, h + margin * 2);
-    let (vx, vy) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
-    let (vw, vh) = (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
-    let scr = GetDC(null_mut());
-    if scr.is_null() { return false; }
-    let dc = CreateCompatibleDC(scr);
-    let mut bi: BITMAPINFO = std::mem::zeroed();
-    bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: bw, biHeight: -bh, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..std::mem::zeroed() };
-    let mut cap_bits = null_mut();
-    let bmp = CreateDIBSection(scr, &bi, DIB_RGB_COLORS, &mut cap_bits, null_mut(), 0);
-    let ok = if !dc.is_null() && !bmp.is_null() && !cap_bits.is_null() {
-        let old = SelectObject(dc, bmp);
-        let sx = (screen_x - margin).clamp(vx, (vx + vw - bw).max(vx));
-        let sy = (screen_y - margin).clamp(vy, (vy + vh - bh).max(vy));
-        // SRCCOPY without CAPTUREBLT reads the real desktop/windows underneath without layered-window flicker or self-capture.
-        BitBlt(dc, 0, 0, bw, bh, scr, sx, sy, SRCCOPY);
-        GdiFlush();
-        let backdrop = std::slice::from_raw_parts(cap_bits as *const u32, (bw * bh) as usize);
-        let dst = std::slice::from_raw_parts_mut(bits, (w * h) as usize);
-        render_lens(dst, w, h, backdrop, bw, bh, margin, radius, square_top, style);
-        SelectObject(dc, old);
-        true
-    } else {
-        false
-    };
-    if !bmp.is_null() { DeleteObject(bmp); }
-    if !dc.is_null() { DeleteDC(dc); }
-    ReleaseDC(null_mut(), scr);
-    ok
+    let virt = [GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)];
+    let (sx, sy, bw, bh, ox, oy) = capture_bounds(screen_x, screen_y, w, h, margin, virt);
+    let Some(backdrop) = capture_screen_excluding(exclude, sx, sy, bw, bh) else { return false };
+    let dst = std::slice::from_raw_parts_mut(bits, (w * h) as usize);
+    render_lens_at(dst, w, h, &backdrop, bw, bh, ox as f32, oy as f32, radius, square_top, style);
+    true
+}
+
+/// Captures the backdrop behind `(screen_x, screen_y, w, h)` and renders a curved-corner lens into `bits`.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn paint_screen_glass(
+    bits: *mut u32, w: i32, h: i32, screen_x: i32, screen_y: i32,
+    radius: f32, square_top: bool, style: &LensStyle,
+) -> bool {
+    paint_screen_glass_behind(&[], bits, w, h, screen_x, screen_y, radius, square_top, style)
 }
