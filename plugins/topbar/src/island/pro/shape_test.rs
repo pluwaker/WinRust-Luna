@@ -11,7 +11,7 @@ use windows_sys::core::GUID;
 const PNG_CLSID: GUID = GUID::from_u128(0x557CF406_1A04_11D3_9A73_0000F81EF32E);
 const PIXEL_FMT_32BPP_PARGB: i32 = 0x000E_200B;
 
-fn ensure_gp() -> usize {
+pub(super) fn ensure_gp() -> usize {
     let mut tok = 0usize;
     let inp = GdiplusStartupInput { GdiplusVersion: 1, ..unsafe { zeroed() } };
     unsafe { GdiplusStartup(&mut tok, &inp, null_mut()); }
@@ -59,7 +59,7 @@ pub(super) unsafe fn render_masked_island(
     h: i32,
     radius: f32,
     backdrop: u32,
-    wave_opt: Option<(u32, f32, f32, u8)>,
+    wave_opt: Option<shape::WaveSpec>,
     draw_content: impl FnOnce(HDC, i32, i32),
 ) -> Vec<u32> {
     let inset = sc(1).max(1) as f32;
@@ -82,8 +82,8 @@ pub(super) unsafe fn render_masked_island(
     let px = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w * h) as usize);
 
     px.fill(0);
-    if let Some((_, amp, ph, _)) = wave_opt {
-        shape::fill_wavy_mask(dc, w, h, radius, false, amp, ph);
+    if let Some(wv) = wave_opt {
+        shape::fill_wavy_mask(dc, w, h, radius, false, wv);
     } else {
         pill_mask(dc, w, h, radius, false);
     }
@@ -93,16 +93,16 @@ pub(super) unsafe fn render_masked_island(
     let dib = |c: u32| (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255);
     px.fill(dib(wave::CARD_LINE));
     let bg_argb = 0xFF00_0000 | dib(wave::OLED_BG);
-    if let Some((_, amp, ph, _)) = wave_opt {
-        shape::fill_wavy_body(dc, w, h, radius, false, inset, bg_argb, amp, ph);
+    if let Some(wv) = wave_opt {
+        shape::fill_wavy_body(dc, w, h, radius, false, inset, bg_argb, wv);
     } else {
         gp_rounded(dc, inset, inset, w as f32 - 2.0 * inset, h as f32 - 2.0 * inset, (radius - 2.0 * inset).max(1.0), false, bg_argb);
     }
     SetBkMode(dc, TRANSPARENT as i32);
     winrust_common::dwrite::begin_text_frame(dc, w, h);
     draw_content(dc, w, h);
-    if let Some((wc, amp, ph, wa)) = wave_opt {
-        shape::stroke_wavy_edge(dc, w, h, radius, false, inset, wc, amp, ph, wa);
+    if let Some(wv) = wave_opt {
+        shape::stroke_wavy_edge(dc, w, h, radius, false, inset, wv);
     }
     winrust_common::dwrite::finish_text_frame();
     GdiFlush();
@@ -128,10 +128,13 @@ pub(super) unsafe fn render_masked_island(
 
 #[test]
 fn wavy_silhouette_mask_is_transparent_below_crests() {
+    let _guard = cover_test_lock();
+    viz::clear_for_test();
     let _gp = ensure_gp();
     SCALE.set(1.0);
+    let zero = [0.0f32; winrust_common::luna::audio_fft::NUM_BANDS];
     for (x0, x1) in [(19.0, 233.0), (26.0, 614.0)] {
-        let pts = shape::wavy_bottom_points(x0, x1, 38.5, 4.5, 0.7, 2.5);
+        let pts = viz::wavy_bottom_points_from_spectrum(x0, x1, 38.5, 4.5, 0.7, 2.5, &zero, 0.0, false);
         assert!(pts.len() >= 16);
         assert!(pts.iter().all(|&(x, y)| x.is_finite() && y.is_finite()), "wave points must never contain NaN/Inf");
         assert!((pts[0].1 - 38.5).abs() < 1e-3 && (pts.last().unwrap().1 - 38.5).abs() < 1e-3);
@@ -156,7 +159,8 @@ fn wavy_silhouette_mask_is_transparent_below_crests() {
         let old = SelectObject(dc, bmp);
         let px = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w * h) as usize);
         px.fill(0);
-        shape::fill_wavy_mask(dc, w, h, 38.0, false, 4.5, 0.7);
+        let wv = shape::WaveSpec { color: rgb(255, 59, 71), amp: 4.5, phase: 0.7, alpha: 240, drop_room: 0.0, reactive: false };
+        shape::fill_wavy_mask(dc, w, h, 38.0, false, wv);
         GdiFlush();
 
         let mut bottom_transparent = 0usize;

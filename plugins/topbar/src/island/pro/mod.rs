@@ -18,12 +18,13 @@ pub(super) mod tab_home;
 pub(super) mod tab_text_note;
 pub(super) mod tab_weather_ctrl;
 pub(super) mod tabs;
+pub(super) mod viz;
+mod viz_draw;
 pub(super) mod wave;
 
-#[cfg(test)]
-mod shape_test;
-#[cfg(test)]
-mod snapshot_m6_test;
+#[cfg(test)] mod shape_test;
+#[cfg(test)] mod snapshot_m6_test;
+#[cfg(test)] mod viz_test;
 
 use tabs::Tab;
 use wave::PillSprings;
@@ -109,11 +110,18 @@ pub(super) fn add_shelf_items(items: Vec<ShelfItem>) {
     ST.with_borrow_mut(|s| s.dirty = true);
 }
 
+pub(super) fn expanded_body_h(h: i32) -> i32 {
+    if media().is_some_and(|m| m.playing) && crate::luna::media_source::island_wave() { (h - sc(viz::DROP_ROOM_DIP as i32)).max(1) } else { h }
+}
+
 /// Target logical `(width, height)` when Island Pro handles sizing.
 pub(super) fn dims(size: Size, has_media: bool) -> Option<(f32, f32)> {
     if !enabled() { return None; }
     match size {
-        Size::Expanded => Some((tabs::DASH_W, tabs::DASH_H)),
+        Size::Expanded => {
+            let extra = if has_media && media().is_some_and(|m| m.playing) && crate::luna::media_source::island_wave() { viz::DROP_ROOM_DIP } else { 0.0 };
+            Some((tabs::DASH_W, tabs::DASH_H + extra))
+        }
         Size::Compact | Size::Nub | Size::Hidden => {
             let snap = monitors::snapshot();
             let playing = has_media && media().is_some_and(|m| m.playing);
@@ -163,7 +171,7 @@ pub(super) unsafe fn draw(
         ensure_loaded();
         let (tab, shelf_count, pinned) = PRO.with_borrow(|p| (p.tab, p.shelf.len(), p.user_pinned));
         tabs::draw_tab_bar(dc, w, top_pad, tab, shelf_count, pinned, fonts, accent);
-        let area = tabs::content_rect(w, h, top_pad);
+        let area = tabs::content_rect(w, expanded_body_h(h), top_pad);
         let snap = monitors::snapshot();
         match tab {
             Tab::Home => {
@@ -258,7 +266,7 @@ pub(super) fn step_springs(w: f32, h: f32, vw: f32, vh: f32, tw: f32, th: f32, d
 pub(super) fn wave_animating(playing: bool) -> bool {
     if !enabled() || !crate::luna::media_source::island_wave() { return false; }
     let snap = monitors::snapshot();
-    playing || snap.reminder.is_some() || snap.timer.is_some() || snap.obs_rec
+    playing || viz::has_droplets() || snap.reminder.is_some() || snap.timer.is_some() || snap.obs_rec
 }
 
 pub(super) unsafe fn on_msg(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {

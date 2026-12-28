@@ -12,7 +12,7 @@ use crate::style::{self, Corners, Side, Style, write_atomic_bytes};
 pub mod anim;
 pub mod assets;
 #[cfg(feature = "audio")]
-mod audio_capture;
+pub mod audio_capture;
 pub mod audio_fft;
 pub mod backup;
 pub mod builder;

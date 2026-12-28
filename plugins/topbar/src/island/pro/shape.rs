@@ -1,8 +1,7 @@
 //! Wavy bottom-edge silhouette path, inset OLED body fill, and glowing bottom rim for Island Pro.
 
 use super::super::*;
-use super::{enabled, monitors, wave};
-use std::f32::consts::PI;
+use super::{enabled, monitors, viz, wave};
 use windows_sys::Win32::Graphics::GdiPlus::{
     GdipAddPathLine, GdipCreatePen1, GdipDeletePen, GdipDrawLines, GdipSetPenEndCap,
     GdipSetPenLineJoin, GdipSetPenStartCap, GpPen, LineCapRound, LineJoinRound, PointF, UnitPixel,
@@ -55,72 +54,82 @@ pub(in crate::island) unsafe fn resolve_music_wave_color(accent: u32, m: Option<
     }
 }
 
-/// Returns `(color, amp_px, phase, alpha)` when the Island Pro bottom silhouette edge should undulate.
-pub(in crate::island) unsafe fn active_wave(lh: f32, m: Option<&crate::quick::Media>, alert: bool, phase: f32, accent: u32) -> Option<(u32, f32, f32, u8)> {
+/// Parameters describing the undulating bottom edge and optional reactive droplets.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::island) struct WaveSpec {
+    pub(in crate::island) color: u32,
+    pub(in crate::island) amp: f32,
+    pub(in crate::island) phase: f32,
+    pub(in crate::island) alpha: u8,
+    pub(in crate::island) drop_room: f32,
+    pub(in crate::island) reactive: bool,
+}
+
+/// Returns a `WaveSpec` when the Island Pro bottom silhouette edge should undulate.
+pub(in crate::island) unsafe fn active_wave(lh: f32, m: Option<&crate::quick::Media>, alert: bool, phase: f32, accent: u32) -> Option<WaveSpec> {
     if !enabled() || alert || !crate::luna::media_source::island_wave() {
         return None;
     }
     let playing = m.is_some_and(|x| x.playing);
+    let (_bands, energy, live) = viz::snapshot_spectrum();
+    let music_amp = |base: f32| {
+        if live { base * (0.65 + 0.85 * energy) } else { base * (0.72 + 0.28 * (phase * 3.8).sin().abs()) }
+    };
+    let drop_room = sc(viz::DROP_ROOM_DIP as i32) as f32;
     if lh > 120.0 {
-        return playing.then(|| {
-            let amp = (sc(5).max(4) as f32) * (0.72 + 0.28 * (phase * 3.8).sin().abs());
-            (resolve_music_wave_color(accent, m), amp, phase, 240)
+        return playing.then(|| WaveSpec {
+            color: resolve_music_wave_color(accent, m),
+            amp: music_amp(sc(5).max(4) as f32),
+            phase,
+            alpha: 240,
+            drop_room,
+            reactive: true,
         });
     }
     if lh >= 18.0 {
         let snap = monitors::snapshot();
         let kind = monitors::pick_pill(&snap, now(), playing, crate::luna::media_source::island_idle_pill());
         return match kind {
-            monitors::PillKind::Music => {
-                let amp = (sc(4).max(3) as f32) * (0.72 + 0.28 * (phase * 3.8).sin().abs());
-                Some((resolve_music_wave_color(accent, m), amp, phase, 240))
-            }
-            monitors::PillKind::Reminder => {
-                let amp = (sc(3).max(3) as f32) * (0.65 + 0.35 * (phase * 2.5).sin().abs());
-                Some((wave::WAVE_AMBER, amp, phase, 230))
-            }
-            monitors::PillKind::Timer => {
-                let amp = (sc(2).max(2) as f32) * (0.70 + 0.30 * (phase * 2.0).sin().abs());
-                Some((wave::WAVE_AMBER, amp, phase, 210))
-            }
+            monitors::PillKind::Music => Some(WaveSpec {
+                color: resolve_music_wave_color(accent, m),
+                amp: music_amp(sc(4).max(3) as f32),
+                phase,
+                alpha: 240,
+                drop_room,
+                reactive: true,
+            }),
+            monitors::PillKind::Reminder => Some(WaveSpec {
+                color: wave::WAVE_AMBER,
+                amp: (sc(3).max(3) as f32) * (0.65 + 0.35 * (phase * 2.5).sin().abs()),
+                phase,
+                alpha: 230,
+                drop_room: 0.0,
+                reactive: false,
+            }),
+            monitors::PillKind::Timer => Some(WaveSpec {
+                color: wave::WAVE_AMBER,
+                amp: (sc(2).max(2) as f32) * (0.70 + 0.30 * (phase * 2.0).sin().abs()),
+                phase,
+                alpha: 210,
+                drop_room: 0.0,
+                reactive: false,
+            }),
             _ => None,
         };
     }
     None
 }
 
-/// Pure wavy bottom-edge sample generator along `[x0..=x1]` tapering with C1 continuity at both ends.
-pub(super) fn wavy_bottom_points(x0: f32, x1: f32, bot_base: f32, amp: f32, phase: f32, step: f32) -> Vec<(f32, f32)> {
-    let span = (x1 - x0).max(0.0);
-    if span <= 1.0 {
-        return Vec::new();
-    }
-    let cycles = (span / sc(88).max(40) as f32).clamp(2.2, 6.0);
-    let count = ((span / step.max(2.0)).ceil() as usize).clamp(16, 240);
-    let mut out = Vec::with_capacity(count + 1);
-    for i in 0..=count {
-        let t = i as f32 / count as f32;
-        let x = x0 + span * t;
-        // C1 smooth taper to 0 at both corners; clamp >= 0 so f32 PI rounding never yields NaN from powf.
-        let env = (t * PI).sin().max(0.0).powf(1.4);
-        let s = ((t * PI * 2.0 * cycles + phase * 4.2).sin()
-            + 0.28 * (t * PI * 3.6 * cycles - phase * 2.6).sin())
-            / 1.28;
-        let y = bot_base + env * amp * s;
-        out.push((x, y));
-    }
-    out
-}
-
-fn corner_and_base(x: f32, y: f32, w: f32, h: f32, d: f32, amp: f32) -> (f32, f32, f32, f32) {
-    let bot_base = (y + h - amp - 2.0).max(y + 4.0);
+fn corner_and_base(x: f32, y: f32, w: f32, h: f32, d: f32, wv: WaveSpec) -> (f32, f32, f32, f32) {
+    let bot_base = (y + h - wv.drop_room - wv.amp - 2.0).max(y + 4.0);
     let eff_h = (bot_base - y).max(2.0);
     let dd = if crate::style().square() { 0.5 } else { d.min(w).min(eff_h).max(0.5) };
     (bot_base, dd, x + dd * 0.5, x + w - dd * 0.5)
 }
 
-unsafe fn build_wavy_path(x: f32, y: f32, w: f32, h: f32, d: f32, square_top: bool, amp: f32, phase: f32) -> *mut GpPath {
-    let (bot_base, dd, wx0, wx1) = corner_and_base(x, y, w, h, d, amp);
+unsafe fn build_wavy_path(x: f32, y: f32, w: f32, h: f32, d: f32, square_top: bool, wv: WaveSpec) -> *mut GpPath {
+    let (bot_base, dd, wx0, wx1) = corner_and_base(x, y, w, h, d, wv);
+    let (bands, energy, live) = viz::snapshot_spectrum();
     let mut path: *mut GpPath = null_mut();
     GdipCreatePath(FillModeAlternate, &mut path);
     if path.is_null() {
@@ -135,7 +144,7 @@ unsafe fn build_wavy_path(x: f32, y: f32, w: f32, h: f32, d: f32, square_top: bo
     // Bottom-right arc curves down to (wx1, bot_base).
     GdipAddPathArc(path, x + w - dd, bot_base - dd, dd, dd, 0.0, 90.0);
     // Undulating bottom edge reversed right-to-left (wx1 -> wx0) to close cleanly into bottom-left arc.
-    let pts = wavy_bottom_points(wx0, wx1, bot_base, amp, phase, 2.5);
+    let pts = viz::wavy_bottom_points_from_spectrum(wx0, wx1, bot_base, wv.amp, wv.phase, 2.5, &bands, energy, wv.reactive && live);
     for seg in pts.windows(2).rev() {
         GdipAddPathLine(path, seg[1].0, seg[1].1, seg[0].0, seg[0].1);
     }
@@ -163,13 +172,17 @@ unsafe fn fill_path(dc: HDC, path: *mut GpPath, argb: u32) {
     GdipDeletePath(path);
 }
 
-/// Fills the anti-aliased wavy silhouette mask in white (transparent below wave troughs/crests).
-pub(in crate::island) unsafe fn fill_wavy_mask(dc: HDC, w: i32, h: i32, d: f32, square_top: bool, amp: f32, phase: f32) {
+/// Fills the anti-aliased wavy silhouette mask in white (plus fading droplet masks when reactive).
+pub(in crate::island) unsafe fn fill_wavy_mask(dc: HDC, w: i32, h: i32, d: f32, square_top: bool, wv: WaveSpec) {
     if w <= 0 || h <= 0 {
         return;
     }
-    let path = build_wavy_path(0.0, 0.0, w as f32, h as f32, d, square_top, amp, phase);
+    let path = build_wavy_path(0.0, 0.0, w as f32, h as f32, d, square_top, wv);
     fill_path(dc, path, 0xFFFF_FFFF);
+    if wv.reactive {
+        let (bot_base, _dd, wx0, wx1) = corner_and_base(0.0, 0.0, w as f32, h as f32, d, wv);
+        viz::fill_droplet_masks(dc, wx0, wx1, bot_base);
+    }
 }
 
 /// Fills the inset dark OLED island body following the exact same undulating bottom contour.
@@ -182,19 +195,18 @@ pub(in crate::island) unsafe fn fill_wavy_body(
     square_top: bool,
     inset: f32,
     argb: u32,
-    amp: f32,
-    phase: f32,
+    wv: WaveSpec,
 ) {
     let bw = w as f32 - 2.0 * inset;
     let (iy, ih) = if square_top { (0.0, h as f32 - inset) } else { (inset, h as f32 - 2.0 * inset) };
     if bw <= 0.0 || ih <= 0.0 {
         return;
     }
-    let path = build_wavy_path(inset, iy, bw, ih, (d - 2.0 * inset).max(1.0), square_top, amp, phase);
+    let path = build_wavy_path(inset, iy, bw, ih, (d - 2.0 * inset).max(1.0), square_top, wv);
     fill_path(dc, path, argb);
 }
 
-/// Strokes the glowing crimson/amber rim right along the undulating bottom silhouette boundary.
+/// Strokes the glowing rim along the undulating bottom silhouette boundary (plus intensity droplets).
 #[allow(clippy::too_many_arguments)]
 pub(in crate::island) unsafe fn stroke_wavy_edge(
     dc: HDC,
@@ -203,13 +215,11 @@ pub(in crate::island) unsafe fn stroke_wavy_edge(
     d: f32,
     _square_top: bool,
     inset: f32,
-    color: u32,
-    amp: f32,
-    phase: f32,
-    alpha: u8,
+    wv: WaveSpec,
 ) {
-    let (bot_base, _dd, wx0, wx1) = corner_and_base(0.0, 0.0, w as f32, h as f32, d, amp);
-    let pts_f = wavy_bottom_points(wx0, wx1, bot_base - inset, amp, phase, 2.5);
+    let (bot_base, _dd, wx0, wx1) = corner_and_base(0.0, 0.0, w as f32, h as f32, d, wv);
+    let (bands, energy, live) = viz::snapshot_spectrum();
+    let pts_f = viz::wavy_bottom_points_from_spectrum(wx0, wx1, bot_base - inset, wv.amp, wv.phase, 2.5, &bands, energy, wv.reactive && live);
     if pts_f.len() < 2 {
         return;
     }
@@ -223,7 +233,7 @@ pub(in crate::island) unsafe fn stroke_wavy_edge(
     // Soft bloom shifted slightly upward into the dark OLED body.
     let glow_pts: Vec<PointF> = pts_f.iter().map(|&(x, y)| PointF { X: x, Y: y - 1.5 }).collect();
     let mut glow: *mut GpPen = null_mut();
-    GdipCreatePen1(wave::argb(color, (alpha as u32 * 38 / 100) as u8), sc(6).max(4) as f32, UnitPixel, &mut glow);
+    GdipCreatePen1(wave::argb(wv.color, (wv.alpha as u32 * 38 / 100) as u8), sc(6).max(4) as f32, UnitPixel, &mut glow);
     if !glow.is_null() {
         GdipSetPenLineJoin(glow, LineJoinRound);
         GdipSetPenStartCap(glow, LineCapRound);
@@ -235,7 +245,7 @@ pub(in crate::island) unsafe fn stroke_wavy_edge(
     // Crisp luminous stroke hugging the wavy silhouette edge itself.
     let rim_pts: Vec<PointF> = pts_f.iter().map(|&(x, y)| PointF { X: x, Y: y }).collect();
     let mut pen: *mut GpPen = null_mut();
-    GdipCreatePen1(wave::argb(color, alpha), sc(2).max(2) as f32, UnitPixel, &mut pen);
+    GdipCreatePen1(wave::argb(wv.color, wv.alpha), sc(2).max(2) as f32, UnitPixel, &mut pen);
     if !pen.is_null() {
         GdipSetPenLineJoin(pen, LineJoinRound);
         GdipSetPenStartCap(pen, LineCapRound);
@@ -244,4 +254,7 @@ pub(in crate::island) unsafe fn stroke_wavy_edge(
         GdipDeletePen(pen);
     }
     GdipDeleteGraphics(g);
+    if wv.reactive {
+        viz::draw_droplets(dc, wx0, wx1, bot_base - inset, wv.color, wv.alpha);
+    }
 }

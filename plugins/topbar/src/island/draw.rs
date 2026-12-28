@@ -70,7 +70,7 @@ pub(super) unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>, alert: 
     let wave = pro::shape::active_wave(lh, m, alert, phase, accent);
     px.fill(0);
     let radius = (h as f32).min(scaled(if notch() { 40 } else { 52 }) as f32); // corner diameter: a capsule while small, soft corners when open
-    if let Some((_, amp, ph, _)) = wave { pro::shape::fill_wavy_mask(dc, w, h, radius, notch(), amp, ph); } else { pill_mask(dc, w, h, radius, notch()); }
+    if let Some(wv) = wave { pro::shape::fill_wavy_mask(dc, w, h, radius, notch(), wv); } else { pill_mask(dc, w, h, radius, notch()); }
     let mask = std::slice::from_raw_parts_mut(mask_ptr, (w * h) as usize);
     for (dst, p) in mask.iter_mut().zip(px.iter()) {
         *dst = (p >> 8 & 0xFF) as u8; // green channel = coverage
@@ -86,7 +86,7 @@ pub(super) unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>, alert: 
     let inset = sc(1).max(1) as f32;
     let (iy, ih) = if notch() { (0.0, h as f32 - inset) } else { (inset, h as f32 - 2.0 * inset) };
     let bg_argb = 0xFF00_0000 | dib(if pro::enabled() { pro::shape::OLED_BG } else { bg });
-    if let Some((_, amp, ph, _)) = wave { pro::shape::fill_wavy_body(dc, w, h, radius, notch(), inset, bg_argb, amp, ph); } else { gp_rounded(dc, inset, iy, w as f32 - 2.0 * inset, ih, (radius - 2.0 * inset).max(1.0), notch(), bg_argb); }
+    if let Some(wv) = wave { pro::shape::fill_wavy_body(dc, w, h, radius, notch(), inset, bg_argb, wv); } else { gp_rounded(dc, inset, iy, w as f32 - 2.0 * inset, ih, (radius - 2.0 * inset).max(1.0), notch(), bg_argb); }
     let see = resolve_island_opacity(i18n::style::bar_opacity(), crate::opt(Opt::IslandOpacity), crate::mac());
     let bg_a = opacity_to_alpha(see);
     let interactive = ST.with_borrow(|s| !s.through);
@@ -270,7 +270,7 @@ pub(super) unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>, alert: 
         }
     }
 
-    if let Some((wc, amp, ph, wa)) = wave { pro::shape::stroke_wavy_edge(dc, w, h, radius, notch(), inset, wc, amp, ph, wa); }
+    if let Some(wv) = wave { pro::shape::stroke_wavy_edge(dc, w, h, radius, notch(), inset, wv); }
     winrust_common::dwrite::finish_text_frame();
 
     // 3. coverage -> premultiplied alpha; when bg_a < 255, only the pill background fades while content stays sharp

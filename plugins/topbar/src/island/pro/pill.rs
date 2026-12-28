@@ -12,11 +12,12 @@ pub(super) enum PillBtn {
 
 /// Logical `(width, height)` for each collapsed pill state.
 pub(super) fn pill_dims(kind: PillKind, snap: &MonitorSnapshot) -> (f32, f32) {
+    let drop_extra = if crate::luna::media_source::island_wave() { super::viz::DROP_ROOM_DIP } else { 0.0 };
     match kind {
         PillKind::Hidden => (NUB.0, 4.0),
         PillKind::Idle => (210.0, 34.0),
-        PillKind::Music if snap.lyric_line.is_some() => (300.0, 44.0),
-        PillKind::Music => (252.0, 44.0),
+        PillKind::Music if snap.lyric_line.is_some() => (300.0, 44.0 + drop_extra),
+        PillKind::Music => (252.0, 44.0 + drop_extra),
         PillKind::Download => (258.0, 40.0),
         PillKind::Timer => (168.0, 40.0),
         PillKind::Reminder => (298.0, 44.0),
@@ -31,7 +32,9 @@ pub(super) fn pill_dims(kind: PillKind, snap: &MonitorSnapshot) -> (f32, f32) {
 }
 
 fn content_h(kind: PillKind, h: i32, top_pad: i32, wave_on: bool) -> i32 {
-    if wave_on && matches!(kind, PillKind::Music | PillKind::Timer | PillKind::Reminder) {
+    if wave_on && kind == PillKind::Music {
+        (h - sc(6 + super::viz::DROP_ROOM_DIP as i32)).max(top_pad + 1)
+    } else if wave_on && matches!(kind, PillKind::Timer | PillKind::Reminder) {
         (h - sc(6)).max(top_pad + 1)
     } else {
         h
@@ -188,7 +191,7 @@ unsafe fn draw_music(dc: HDC, w: i32, h: i32, top_pad: i32, mid: i32, m: &crate:
     let art_s = sc(24).max(16);
     let art = RECT { left: sc(8), top: mid - art_s / 2, right: sc(8) + art_s, bottom: mid + art_s / 2 };
     luna_view::draw_cover_or_badge(dc, art, &m.track_key, &m.cover_file, art_s as f32 * 0.55, OLED_BG, accent, fonts.glyph);
-    equalizer(dc, w - sc(30), mid - sc(1), phase, accent);
+    super::viz::draw_equalizer(dc, w - sc(30), mid - sc(1), phase, accent);
     SelectObject(dc, fonts.semi);
     let line = lyric.filter(|s| !s.is_empty()).unwrap_or(if m.title.is_empty() { "Music" } else { &m.title });
     text(dc, line, RECT { left: art.right + sc(8), top: top_pad, right: w - sc(36), bottom: h - sc(2) }, FG_WHITE, DT_LEFT);

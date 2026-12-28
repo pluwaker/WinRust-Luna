@@ -68,6 +68,7 @@ pub(super) unsafe fn watch(t: u64) {
 /// One frame: the spring, the fade, the window's place, the drawing; returns whether anything still moves.
 pub(super) unsafe fn step(screen: Screen) -> bool {
     if luna_events::edit_active() {
+        pro::viz::suspend();
         ST.with_borrow_mut(|s| {
             (s.hover, s.pinned, s.hud, s.alpha, s.vw, s.vh) = (false, false, None, 0.0, 0.0, 0.0);
             if s.shown { screens::hide(s.hwnd); s.shown = false; }
@@ -155,6 +156,7 @@ pub(super) unsafe fn step(screen: Screen) -> bool {
             } else { ta };
             s.hot_f = hot_target;
             if animate && pro::wave_animating(playing) { s.phase += dt; }
+            pro::viz::sync_and_step(pro_on && playing && crate::luna::media_source::island_wave() && screen == Screen::Free && s.alpha > 0.01, screen != Screen::Free, dt, s.phase);
         } else if animate {
             (s.w, s.vw) = spring(s.w, s.vw, tw, dt);
             (s.h, s.vh) = spring(s.h, s.vh, th, dt);

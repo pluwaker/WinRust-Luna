@@ -61,7 +61,7 @@ pub(super) unsafe fn handle_click(host: HWND, w: i32, h: i32, top_pad: i32, x: i
         return true;
     }
 
-    let area = tabs::content_rect(w, h, top_pad);
+    let area = tabs::content_rect(w, super::expanded_body_h(h), top_pad);
     let tab = PRO.with_borrow(|p| p.tab);
     match tab {
         Tab::Home => click_home(host, area, x, y),
